@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Zxilly/cjv/internal/cjverr"
 	"github.com/Zxilly/cjv/internal/component"
 	"github.com/Zxilly/cjv/internal/config"
 	"github.com/Zxilly/cjv/internal/dist"
@@ -36,32 +37,38 @@ func TestSmokeRealComponentDownloads_LTSSTS(t *testing.T) {
 	for _, ch := range []toolchain.Channel{toolchain.LTS, toolchain.STS} {
 		versions, err := mf.ListVersions(ch, platformKey)
 		require.NoError(t, err)
-		// SDK releases can precede their optional component archives. Exercise
-		// the newest release with components, and still require every install
-		// below to succeed rather than silently skipping missing artifacts.
-		var version string
-		for _, candidate := range versions {
-			if mf.HasComponents(ch, candidate) {
-				version = candidate
-				break
-			}
-		}
-		require.NotEmpty(t, version, "%s has no release with components for %s", ch, platformKey)
-		tc := toolchain.ToolchainName{Channel: ch, Version: version}
-
 		for _, name := range component.KnownComponents() {
+			componentTuple, stdxPlatform := "", ""
+			if name == component.Stdx {
+				componentTuple = platformKey
+				stdxPlatform, err = sdktarget.StdxPlatformForTuple(platformKey)
+				require.NoError(t, err)
+			}
+
+			// Optional archives can be published independently within a channel.
+			// Find the newest SDK that advertises this specific component for the
+			// runner. Do not fall back after a published archive fails to install.
+			var version string
+			for _, candidate := range versions {
+				_, err := mf.ComponentDownload(ch, candidate, string(name), stdxPlatform)
+				if err == nil {
+					version = candidate
+					break
+				}
+				var unpublished *cjverr.ComponentNotPublishedError
+				require.ErrorAs(t, err, &unpublished)
+			}
+			require.NotEmpty(t, version, "%s has no %s component release for %s", ch, name, platformKey)
+			tc := toolchain.ToolchainName{Channel: ch, Version: version}
+
 			t.Run(fmt.Sprintf("%s/%s", tc.String(), name), func(t *testing.T) {
 				roots := component.Roots{
 					TcDir:   t.TempDir(),
 					DocsDir: t.TempDir(),
 					StdxDir: t.TempDir(),
 				}
-				componentPlatformKey := ""
-				if name == component.Stdx {
-					componentPlatformKey = platformKey
-				}
 
-				require.NoError(t, component.InstallFromSource(ctx, roots, tc, name, componentPlatformKey, downloadsDir, false, source, nil))
+				require.NoError(t, component.InstallFromSource(ctx, roots, tc, name, componentTuple, downloadsDir, false, source, nil))
 				assert.True(t, component.IsInstalled(roots.TcDir, name))
 
 				manifest, err := component.ReadManifest(roots.TcDir, name)
