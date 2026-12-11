@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,6 +54,9 @@ func TestIntegrationInitFailureStatus(t *testing.T) {
 					}
 					cmd := exec.Command(installer, args...)
 					cmd.Env = installScriptEnv(server.URL, home, "CJV_DIST_SERVER=", "CJV_MIRROR=", "CJV_VERSION=")
+					if installer == "powershell" {
+						cmd.Env = windowsPowerShellEnv(cmd.Env)
+					}
 					var out, diagnostics strings.Builder
 					cmd.Stdout, cmd.Stderr = &out, &diagnostics
 					err = cmd.Run()
@@ -88,6 +92,9 @@ func TestIntegrationInitFailureStatus(t *testing.T) {
 							recovery = exec.Command("sh", "-c", listCommand)
 						}
 						recovery.Env = installScriptEnv(server.URL, home, "CJV_DIST_SERVER=")
+						if runtime.GOOS == "windows" {
+							recovery.Env = windowsPowerShellEnv(recovery.Env)
+						}
 						result, recoveryErr := recovery.CombinedOutput()
 						require.NoError(t, recoveryErr, "recovery command: %s\n%s", listCommand, result)
 						assert.Contains(t, string(result), "1.0.5")
@@ -97,4 +104,14 @@ func TestIntegrationInitFailureStatus(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Windows PowerShell 5.1 inherits the PowerShell 7 module path when Go
+// launches it. Let the legacy host rebuild its own default module search path
+// so commands like Expand-Archive load implementations from its own edition.
+func windowsPowerShellEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, "PSModulePath")
+	})
 }
