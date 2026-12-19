@@ -52,7 +52,7 @@ curl -sSf https://cjv.zxilly.com/install.sh | sh -s -- --version v0.4.1 -y --def
 
 ### 初始化时的 SDK 选择规则
 
-默认情况下，`cjv init` 会查询当前主机平台可用的发布通道，并按 `lts`、`sts`、`nightly` 的顺序自动选择第一个可用通道。你可以使用 `--default-toolchain <name>` 明确指定要安装的工具链，或者使用 `--default-toolchain none` 只安装 `cjv` 本体。
+默认情况下，`cjv init` 会查询当前主机平台可用的发布通道，并按 `lts`、`sts`、`nightly`、`cjcj` 的顺序自动选择第一个可用通道；在交互式自定义菜单中也会列出当前平台可用的全部通道（包括 `cjcj`）。你可以使用 `--default-toolchain <name>` 明确指定要安装的工具链，或者使用 `--default-toolchain none` 只安装 `cjv` 本体。
 
 如果初始化过程中下载或安装 SDK 失败，命令会返回非零退出码，但已安装好的 `cjv` 本体会被保留下来。错误输出中会直接给出带程序绝对路径的重试命令（无需先刷新 `PATH` 即可运行），你也可以运行 `cjv toolchain list-remote` 查询当前分发源提供的可用版本。
 
@@ -68,7 +68,7 @@ curl -sSf https://cjv.zxilly.com/install.sh | sh -s -- --mirror
 & ([scriptblock]::Create((irm https://cjv.zxilly.com/install.ps1))) -Mirror
 ```
 
-镜像构建默认使用 GitCode 获取仓颉版本清单和 `cjv` 自更新。如果在企业内网自建制品库，请参阅[企业与离线部署](../enterprise/index.md)。
+镜像构建默认使用 GitCode 获取仓颉版本清单和 `cjv` 自更新（注意：未配置企业内部 `dist_server` 时，`cjcj` 通道的制品归档仍直接从 GitHub Releases 下载）。如果在企业内网自建制品库，请参阅[企业与离线部署](../enterprise/index.md)。
 
 ## 手动下载归档安装
 

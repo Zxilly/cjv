@@ -10,7 +10,7 @@ cjv toolchain import remote-sdk https://example.com/cangjie-sdk.tar.gz
 
 Each of these commands registers an independent custom toolchain under the name you choose. Linking a custom toolchain does not change your global default selection; run `cjv default <name>` if you want to make it the default, or set `channel = "<name>"` in a project's [`cangjie-sdk.toml`](toolchain-file.md).
 
-The name you choose must follow the [custom toolchain naming rules](concepts/toolchains.md#channels-and-names) and cannot be an official channel or version name such as `lts`, `sts`, or `nightly`.
+The name you choose must follow the [custom toolchain naming rules](concepts/toolchains.md#channels-and-names) and cannot be a reserved channel or version name such as `lts`, `sts`, `nightly`, or `cjcj`.
 
 ## Directory links vs. archive installations
 

@@ -27,13 +27,13 @@ cjv component remove stdx-docs
 - Component names can be passed as multiple arguments or as a comma-separated list.
 - `cjv component add` skips components that are already installed; pass `--reinstall` if you want to reinstall them from the distribution source.
 
-Not all components are published for every channel, version, or platform. Custom toolchains have no official upstream record in the distribution manifest, so `cjv component add` cannot download components for them. In team repositories, you can also list required components in [`cangjie-sdk.toml`](../toolchain-file.md) so `cjv` installs them automatically.
+Not all components are published for every channel, version, or platform (for example, `cjcj` publishes `stdx` only, without `docs` or `stdx-docs`). Custom toolchains have no official upstream record in the distribution manifest, so `cjv component add` cannot download components for them. In team repositories, you can also list required components in [`cangjie-sdk.toml`](../toolchain-file.md) so `cjv` installs them automatically.
 
 `component list --names-only` prints one name per line. Global `--quiet` / `-q` only hides progress, regardless of position. Old `add --force` and `link --force` remain hidden aliases for `--reinstall` and `--replace`.
 
 ### How components behave during updates
 
-When you run `cjv update` on a tracked channel (`lts`, `sts`, `nightly`), `cjv` updates the host SDK and all of its selected components together in a single transaction. Components attached to a pinned version (such as `lts-1.0.5`) remain unchanged. If you have linked a local `stdx` directory to a tracked channel, updating the channel preserves your local `stdx` link.
+When you run `cjv update` on a tracked channel (`lts`, `sts`, `nightly`, `cjcj`), `cjv` updates the host SDK and all of its selected components together in a single atomic operation. Components attached to a pinned version (such as `lts-1.0.5`) remain unchanged. If you have linked a local `stdx` directory to a tracked channel, updating the channel preserves your local `stdx` link.
 
 ## Linking a local `stdx` directory
 

@@ -37,13 +37,13 @@ Place new regression tests in the package that owns the behavior under test:
 
 | Behavior | Location and assertions |
 | --- | --- |
-| CLI arguments, repeated flags, JSON output | `internal/cli` and its `*cmd` packages: run against real command trees (`clitest.Root`) with isolated writers, asserting one result or error |
+| CLI arguments, repeated flags, JSON output | `internal/cli`: run against fresh command trees with isolated writers, asserting one result or error envelope |
 | Install, update, rollback, remove | `internal/lifecycle`: test against a local mock distribution, asserting final directory contents, settings references, and failure recovery |
-| Host-target isolation | `internal/toolchain`, `internal/lifecycle`: assert installation identity, host platform, and exact release matching |
-| Component ownership | `internal/component`: assert shared SDK files, path-escaping manifests, symlinks, and backup restoration |
-| Process interruption and journals | `internal/fstx` and `lifecycle` regressions: assert actual journal recovery after an interrupted child process exits |
-| HTTP resume, cancellation, retries | `internal/dist`: assert HTTP requests, `Range` headers, SHA-256 hashes, and total request counts |
-| Runtime environment and processes | `internal/env`, `internal/process`: assert supplied base environments, real child exit codes, and signal forwarding |
+| Channel rules, selectors, host-target isolation | `internal/toolchain`, `internal/lifecycle`: assert `ChannelSpec` rules (`cjcj >= 0.0.2` and bare-version isolation), installation identity, and `.staging`/`.old` recovery |
+| Component ownership | `internal/component`: assert shared SDK/mdBook files, path-escaping manifests, symlinks, and staging swaps |
+| Managed binary, PATH, self-update | `internal/selfupdate`: assert streaming `.new`/`.old` binary replacement, proxy refresh, shell/registry `PATH` updates, and delayed Windows self-uninstall |
+| HTTP resume, cancellation, retries | `internal/dist`: assert split manifests (`versions.json`, `nightly.json`, `cjcj.json`), `Range` headers, SHA-256 hashes, and request counts |
+| Runtime environment and processes | `internal/env`, `internal/proxy`: assert derived runtime library paths, supplied base environments, real child exit codes, and signal forwarding |
 
 Always assert observable outcomes. Use `testutil.ProgressRecorder` to verify progress event kinds rather than matching localized text strings. In failure-recovery tests, verify that blocked recovery retains backup directories and that rejected paths leave files outside `<CJV_HOME>` untouched.
 
@@ -100,7 +100,7 @@ After changing Go dependencies, run `go mod tidy` and review the diff in `go.mod
 
 ### HarmonyOS emulator tests
 
-The separate `.github/workflows/hmos.yml` workflow boots the official HarmonyOS 6.1.1 (API 24) PC emulator on an x86_64 Linux KVM runner. It cross-compiles a standalone self-signing test binary and executes it both unsigned and signed, and then runs the complete `ohos`, `config`, `env`, `fsops`, `target`, `cjverr`, `i18n`, and `retry` package test suites inside the emulator using `go test -exec`. Standard host CI continues to cover the remaining packages (including HTTP server tests). Note that this emulator workflow executes x86_64 binaries only, not ARM64.
+The separate `.github/workflows/hmos.yml` workflow boots the official HarmonyOS 6.1.1 (API 24) PC emulator on an x86_64 Linux KVM runner. It cross-compiles a standalone self-signing test binary and executes it both unsigned and signed, and then runs the complete `ohos`, `config`, `env`, `fsops`, `target`, `cjverr`, and `i18n` package test suites inside the emulator using `go test -exec`. Standard host CI continues to cover the remaining packages (including HTTP server tests). Note that this emulator workflow executes x86_64 binaries only, not ARM64.
 
 Two helpers under `scripts/harmonyos/` coordinate the emulator runs:
 

@@ -37,13 +37,13 @@ go test -race -tags integration -count=1 ./tests/integration/
 
 | 行为 | 测试位置与断言 |
 | --- | --- |
-| 参数、重复调用、JSON | `internal/cli` 及各 `*cmd` 命令包：真实命令树（`clitest.Root`）、独立 writer、单份结果或错误 |
+| 参数、重复调用、JSON | `internal/cli`：每次构建全新命令树与独立 writer，断言单份结果或错误信封 |
 | 安装、更新、回退、卸载 | `internal/lifecycle`：本地模拟分发源、最终目录内容、设置引用及失败恢复 |
-| 主机与目标隔离 | `internal/toolchain`、`internal/lifecycle`：安装身份、宿主平台及发行版精确匹配 |
-| 组件所有权 | `internal/component`：与 SDK 共享的文件、越界清单拒绝、符号链接及备份恢复 |
-| 进程中断与日志 | `internal/fstx`、`lifecycle` 回归：子进程异常退出后的真实日志重放恢复 |
-| 续传、取消、重试 | `internal/dist`：实际 HTTP 请求、`Range` 请求头、SHA-256 哈希及请求次数 |
-| 环境与进程 | `internal/env`、`internal/process`：显式传入环境、真实子进程退出码和信号转发 |
+| 通道规则、选择器与宿主目标隔离 | `internal/toolchain`、`internal/lifecycle`：断言 `ChannelSpec` 规则（`cjcj >= 0.0.2` 与裸版本隔离）、安装身份及 `.staging`/`.old` 恢复 |
+| 组件所有权 | `internal/component`：与 SDK/mdBook 共享的文件、越界清单拒绝、符号链接及暂存替换 |
+| 受管二进制、PATH 与自更新 | `internal/selfupdate`：流式 `.new`/`.old` 二进制替换、代理刷新、shell/注册表 `PATH` 更新及 Windows 延迟自卸载 |
+| 清单、续传、取消、重试 | `internal/dist`：拆分清单（`versions.json`、`nightly.json`、`cjcj.json`）、`Range` 请求头、SHA-256 哈希及请求次数 |
+| 环境与进程 | `internal/env`、`internal/proxy`：运行时库路径推导、显式传入环境、真实子进程退出码和信号转发 |
 
 测试应断言用户可观察的结果。进度事件请使用 `testutil.ProgressRecorder` 检查事件种类，不依赖可能随语言变化的翻译文本。测试恢复失败时检查备份文件仍在；测试拒绝危险路径时检查 `<CJV_HOME>` 外部文件未被改动。
 
@@ -100,7 +100,7 @@ go mod verify
 
 ### 鸿蒙模拟器测试
 
-独立的 `.github/workflows/hmos.yml` 流程在 x86_64 Linux KVM runner 上启动官方 HarmonyOS 6.1.1（API 24）PC 模拟器。它先交叉编译独立的自签名单元测试二进制，分别以未签名和签名形式执行，再通过 `go test -exec` 在模拟器中运行 `ohos`、`config`、`env`、`fsops`、`target`、`cjverr`、`i18n` 和 `retry` 包的完整测试套件。其余包（包括 HTTP 服务测试）继续由主机 CI 覆盖。该流程仅执行 x86_64 二进制，不执行 ARM64 二进制。
+独立的 `.github/workflows/hmos.yml` 流程在 x86_64 Linux KVM runner 上启动官方 HarmonyOS 6.1.1（API 24）PC 模拟器。它先交叉编译独立的自签名单元测试二进制，分别以未签名和签名形式执行，再通过 `go test -exec` 在模拟器中运行 `ohos`、`config`、`env`、`fsops`、`target`、`cjverr` 和 `i18n` 包的完整测试套件。其余包（包括 HTTP 服务测试）继续由主机 CI 覆盖。该流程仅执行 x86_64 二进制，不执行 ARM64 二进制。
 
 `scripts/harmonyos/` 下的两个工具负责协调模拟器运行：
 

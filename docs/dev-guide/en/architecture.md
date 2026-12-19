@@ -1,110 +1,85 @@
 # Architecture
 
-`cli` parses commands and renders output, `lifecycle` coordinates toolchain and component installations, and lower-level packages own distribution manifests, file ownership, and durable filesystem transactions. Proxy execution (`cjc`, `cjpm`, etc.) resolves the active SDK from the same local installation state without constructing the Cobra CLI command tree.
+`cli` parses commands and renders output, `lifecycle` coordinates toolchain and component installations, and lower-level packages own distribution manifests, file ownership, and atomic filesystem updates. Proxy execution (`cjc`, `cjpm`, `cjcompat`, `cjhead`, etc.) resolves the active SDK from the same local installation state without constructing the Cobra CLI command tree.
 
 ## Entry point and modules
 
-`cmd/cjv/main.go` dispatches execution based on the invoked executable name (`os.Args[0]`):
+`cmd/cjv/main.go` initializes `slog` from `CJV_LOG` and dispatches execution based on the invoked executable name (`os.Args[0]`):
 
-- **SDK tool names** (`cjc`, `cjpm`, and others) enter `proxy.Run` directly.
+- **SDK tool names** (`cjc`, `cjpm`, `cjcompat`, `cjhead`, and others) enter `proxy.Run` directly.
 - **`cjv-init` or `cjv-setup` prefixes** launch the interactive installation wizard.
 - **All other invocations** enter `cli.Execute`.
 
 | Module | Responsibility |
 | --- | --- |
-| `cli` | Cobra command tree, argument validation, result rendering, and error formatting |
-| `lifecycle` | Orchestration for SDK, cross-target, component, custom installation, rollback, and removal |
-| `toolchain` | Installation identities, version selectors, host-target associations, and local recovery |
-| `resolve` | Active toolchain preparation and automatic installation of missing project requirements |
-| `component` | Component directory roots, file manifests, local `stdx` links, and batch edits |
-| `dist` | Lazy manifest loading, resumable downloads, SHA-256 verification, extraction, and staging lifetime |
-| `target` | Platform tuples, SDK/component platform mappings, and the release platform catalog |
-| `env`, `sdktools` | Environment variable merging, shell script output (`envsetup`), and SDK tool layout |
-| `proxy`, `process` | Tool proxy forwarding, child process execution, exit codes, and signal propagation |
-| `config` | Settings file origins and inheritance, `cangjie-sdk.toml` lookup, and `<CJV_HOME>` data layout |
-| `reachable`, `selfupdate` | Managed `cjv` binary, proxy links in `<CJV_HOME>/bin`, `PATH` setup, and self-updates |
-| `fstx`, `fsops` | Durable filesystem transactions, atomic file operations, tree merges, and platform retries |
+| `cli` | Flat Cobra command tree, per-invocation execution state, localized help, text/JSON rendering, and error envelopes |
+| `lifecycle` | Orchestration for SDK, cross-target, component, custom archive/URL installation, update history/rollback, and removal |
+| `toolchain` | Declarative `ChannelSpec` table (`lts`, `sts`, `nightly`, `cjcj`), version selectors, host-target bindings, lock-free reads, and `.staging`/`.old` recovery |
+| `resolve` | Active toolchain runtime preparation and automatic installation of missing project requirements |
+| `component` | Component directory roots, file manifests, shared asset ownership, and local `stdx` links |
+| `dist` | Lazy manifest loading (`versions.json`, `nightly.json`, `cjcj.json`), resumable SHA-256 downloads, extraction, and staging lifetime |
+| `target` | Platform tuples, SDK/component platform mappings (including `wasm` → `wasm32-wasi`), and the release platform catalog |
+| `env`, `sdktools` | SDK runtime environment derivation (including LLVM/Python runtime library paths), `envsetup` formatting, and proxy tool layout |
+| `proxy` | Tool proxy forwarding (`proxy.Run`), child subprocess execution (`proxy.RunCmd`), exit codes, and signal propagation |
+| `config` | Settings file inheritance (`settings.toml`), `cangjie-sdk.toml` lookup, and `<CJV_HOME>` data layout |
+| `selfupdate` | Managed `cjv` binary, proxy links in `<CJV_HOME>/bin`, shell `env` scripts, persistent `PATH` setup, delayed self-uninstall, and GitHub/GitCode self-updates |
+| `fsops` | Atomic file writes, safe directory merges/removals, symlinks/junctions, and Windows sharing-violation backoff retries |
 | `ohos` | Preparing and self-signing native ELF payloads for OpenHarmony hosts |
 
 Supporting packages provide shared infrastructure across the codebase:
 
-- `progress` defines progress event types and output adapters.
-- `i18n`, `cjverr`, and `logging` provide localized messages, structured error codes, and debug/warning logs.
-- `retry` implements the exponential backoff loop shared by filesystem and HTTP download retry policies.
-- `testutil` supplies mock distribution servers, progress recorders, and platform test helpers; `config/configtest` isolates settings files and `cli/clitest` runs command groups in unit tests.
+- `progress` defines progress event types and terminal/discard output adapters.
+- `i18n` and `cjverr` provide localized message catalogs and structured error codes for JSON envelopes.
+- `testutil` supplies mock distribution servers, progress recorders, and Windows registry `PATH` guards; `config/configtest` isolates user and fallback settings files.
 
 ## Command state and output
 
-Each call to `cli.Execute` creates an isolated `clictx.Context` (holding the output renderer, global `+toolchain` selector, and root command) along with a fresh command tree. Command groups live in their own subpackages (`showcmd`, `componentcmd`, `runcmd`, `initcmd`, `toolchaincmd`, `settingscmd`, `selfcmd`); each group stores its flags in its own struct and registers itself on the root command. Subcommands pass request structs to business packages, which report progress events through `progress.Sink` and return structured results rather than printing directly to `stdout`.
+All CLI commands live in a single flat `internal/cli` package. Each call to `cli.Execute` allocates a fresh per-invocation execution struct holding the output renderer, global `+toolchain` selector, scoped environment overrides, and a fresh Cobra command tree. Subcommands pass request structs to domain packages, which emit progress events through `progress.Sink` and return structured data rather than printing directly to `stdout`.
 
-- **Text mode** renders progress via `progress.Text` and prints each result's `Text()` method.
-- **JSON mode** discards progress events and emits a single structured JSON document or error object to `stdout`.
+- **Text mode** renders progress via `progress.Text` and prints each command's human-readable summary.
+- **JSON mode** discards progress events and emits a single structured JSON document or error envelope to `stdout`.
 - **Proxy mode** reserves `stdout` exclusively for the invoked SDK tool, writing automatic installation progress to `stderr`.
 
-The CLI layer renders each error once, and `main` maps the result to a process exit code. When adding or modifying CLI commands, keep invocation state strictly isolated—never move flags, `io.Writer` handles, or JSON mode into package-level global variables.
+The CLI layer renders each error once, and `main` maps `cjverr.ExitCodeError` or general failures to a process exit code. Keep invocation state strictly isolated on the per-execution struct—never store flags, `io.Writer` handles, or JSON mode in package-level global variables.
 
-## Installation and publication
+## Installation, locking, and atomic directory swaps
 
-`lifecycle.OpenDistribution` reads settings, platform definitions, and remote manifests without recovering or scanning local installations. As a result, remote-only queries (`toolchain list-remote`, `check`) do not depend on local transaction recovery succeeding. Mutating operations open an installation distribution session, which recovers any interrupted transactions and migrates legacy directory layouts before taking local snapshots.
+`lifecycle.OpenDistribution` reads settings, platform definitions, and remote manifests without recovering or scanning local installations, so remote-only queries (`toolchain list-remote`, `check`) do not touch local installation locks.
 
-A managed SDK installation proceeds through six distinct phases:
+Local state synchronization uses two focused locks and a lock-free read fast path:
 
-1. `dist.Preparation` acquires the installation lock (`<CJV_HOME>/.install.lock`) and creates a private staging directory for the operation.
-2. Under `HomeLock`, `cjv` reads the target installation identity, current component selections, and host-target dependency snapshots.
-3. `cjv` releases `HomeLock` while resolving manifest versions, downloading archives, and extracting the host SDK, tracked cross targets, and components into staging (retaining the installation lock throughout).
-4. `cjv` reacquires `HomeLock` and verifies that local snapshots and dependencies did not change while the lock was released.
-5. `publication.go` publishes the directories and metadata changed by each member in one durable transaction through `fstx.NewToolchainGroupTransaction`.
-6. `cjv` finishes command entry point setup in `<CJV_HOME>/bin`, marks preparation complete, and cleans up owned downloads and staging files.
+- **Lock-free active lookup (`toolchain.PrepareActive`)** — Read-only proxy and inspection paths (`cjc`, `cjv show active`, `cjv which`, `cjv envsetup`) locate the active directory and read its installation record directly without acquiring OS file locks or writing phase marker files. `PrepareActive` acquires the home mutation lock and runs recovery only when an operation needs to repair or auto-install a missing SDK.
+- **Download scratch lock (`<CJV_HOME>/.install.lock`)** — Held by `dist.Preparation` while staging downloads and archive extractions under `downloads/`, keeping network I/O and extraction outside the home mutation lock.
+- **Home mutation lock (`<CJV_HOME>/.lifecycle.lock`)** — Held by `toolchain.LockHome` only across local snapshot verification, atomic `.staging`/`.old` root swaps, history retention, and removal.
 
-CLI `install` defaults to `NoUpdate`, preserving an installed release while ensuring the SDK and requested optional items exist; `update` advances channels. `--allow-missing` skips/removes unavailable optional items (with legacy `--force` compatibility), and `--reinstall` reinstalls the current release. Nightly resolution retains compatibility searches and explicit downgrade policy.
+A managed SDK installation or update proceeds as follows:
 
-When the SDK release and provenance are unchanged and only components need updating, the group revalidates under the lock and copies only affected component directories and component metadata, leaving the SDK payload in place. Component manifests and installation records still commit in the same transaction as changes to other host or cross-target members of the group. SDK replacements and explicit `--reinstall` prepare and publish the complete SDK. All publication paths are staged in `.staging` trees beside their SDK, documentation, or `stdx` roots so interrupted operations can use the same recovery and cleanup paths.
+1. `dist.Preparation` acquires `.install.lock` and creates a private staging directory.
+2. Under `LockHome`, `cjv` recovers any interrupted `.staging`/`.old` swaps, migrates legacy v1 directory names if needed, and snapshots the target installation identity, components, and host-target dependencies.
+3. `cjv` releases `LockHome` while resolving manifests, downloading archives, and extracting the host SDK, tracked cross targets, and components into sibling `.staging` directories.
+4. `cjv` reacquires `LockHome`, verifies that local state did not change concurrently, and swaps the prepared roots atomically (`<dest>` → `<dest>.old`, `<dest>.staging` → `<dest>`, rolling back moved roots in the group if any rename fails before cleaning `.old`).
+5. `selfupdate.Ensure` refreshes `<CJV_HOME>/bin` proxy entry points, and `Preparation` cleans up owned temporary downloads and staging directories.
 
-Managed component installation batches (`component add`) likewise stage outside `HomeLock`, revalidate under `HomeLock`, and publish contents and file manifests in a single transaction while leaving the SDK root in place. `component remove` removes each requested component under `HomeLock`, continues after individual failures, and reports successful removals with the combined errors; the batch is not atomic. Tracked channels and pinned versions remain independent, and hard-link deduplication (`link_mode = "hardlink"`) applies only to regular SDK files with matching provenance and SHA-256 content (metadata and components are never shared).
+CLI `install` defaults to `NoUpdate`, preserving an installed release while adding requested targets or components; `update` advances tracked channels (`lts`, `sts`, `nightly`, `cjcj`). `--allow-missing` skips/removes unavailable optional items (retaining legacy `--force`), and `--reinstall` repairs the current release. Nightly resolution searches `nightly.json` history for component/target compatibility and respects `--allow-downgrade`.
 
-Custom URL and local archive installations (`resolved_install.go`) commit the SDK first and then process any bundled `stdx` archive. A failure while extracting bundled `stdx` preserves the committed SDK and reports partial success, unlike the all-or-nothing group publication used for managed channels.
-
-## Recovery and file ownership
-
-`fstx` journals commit state, owned target paths, and backup locations on disk before moving files. If a process crashes or is interrupted, the next recovery pass replays the journal and applies the same commit or rollback decision. If a filesystem error blocks recovery, `fstx` retains the journal and backups and returns `RecoveryError`. Installation, removal, and active toolchain preparation all require recovery to succeed first—backups needed for recovery must never be treated as disposable leftovers.
-
-### Concurrent read/write locking (`HomeLock` and `WithStableReads`)
-
-`HomeLock` always acquires the global writer lock _before_ acquiring the active-lookup gate. During long-running phases that leave installed SDK roots unchanged—such as copying, verifying, or pruning update history snapshots—the writer calls `WithStableReads` to temporarily release the active-lookup gate while retaining the global writer lock.
-
-This allows concurrent readers (`cjc`, `cjv show active`, `cjv which`) to resolve an existing SDK without blocking behind history snapshot I/O:
-
-- A reader holds the active-lookup gate across directory lookup and probes the writer lock without waiting.
-- If a live writer holds the writer lock during a stable-read phase, the reader resolves the installed SDK directly; if no live writer owns the writer lock (for instance, after a writer crash), ordinary transaction recovery runs instead.
-- Before mutating installed roots, the writer reacquires the active-lookup gate and atomically clears the read-phase marker.
-- Readers must **never** wait for the writer lock while holding the active-lookup gate, avoiding lock-order inversion. A stale marker left after a crash cannot bypass recovery, and this fast path remains disabled until the first legacy-layout migration completes.
+If a process crashes mid-swap, the next mutating operation's `toolchain.RecoverHome` pass under `LockHome` deterministically restores any orphaned `<dest>.old` whose `<dest>` is missing and removes leftover `.old` and `.staging` directories. During `uninstall`, SDK directories and links are removed on disk _before_ updating `settings.toml`, naturally preserving user configuration if a directory removal fails (for example, when locked by a Windows working directory).
 
 ### Component manifests and path safety
 
-Before creating snapshots or modifying files, `component` validates owned roots, the complete file manifest, and parent directory symlinks. Files shared with the base SDK are retained during removal; tracked leaf links can be removed without deleting their target sources; and archive merges refuse to traverse untracked symlinks. External SDK directory links cannot serve as component edit roots, and rollback validates destination roots as well.
+`component` supports `stdx` across `lts`, `sts`, `nightly`, and `cjcj`, and offline HTML documentation (`docs`, `stdx-docs`) across `lts`, `sts`, and `nightly`. Before modifying files, `component` validates owned roots, per-component file manifests, and parent symlinks. Shared mdBook assets claimed by another installed documentation component are retained during single-component removal; removing a linked `stdx` or linked custom SDK unlinks the symlink or Windows junction without traversing into user-owned directories. All archive extraction and tree operations in `dist` and `fsops` reject paths or links escaping owned directories.
 
-Managed component installation batches use durable cross-process `fstx` journals. `component remove` directly removes files for each requested component. `component link` and custom archive component edits use backups and in-process rollback for ordinary errors, retaining backups if restoration fails. Removal and linking do not provide the same durable transaction guarantees as managed component installation.
+## Channels, active toolchains, and runtime environment
 
-Always derive `<CJV_HOME>` paths from `config/layout.go`, and use `fsops` for directory tree copies, merges, and Windows retry loops. All archive and tree operations reject paths or links that escape owned directories.
+`toolchain` defines supported channels (`lts`, `sts`, `nightly`, `cjcj`) through a declarative `ChannelSpec` table specifying each channel's split manifest filename, minimum supported version (`>= 0.0.2` for `cjcj`), bare-version lookup participation (`lts`, `sts`, `nightly` only—`cjcj` is strictly isolated from bare version selectors), checksum requirement, and history compatibility policy.
 
-## Active toolchains and cross targets
+`toolchain.SelectActive` evaluates explicit CLI selections (`+name`, `--toolchain`), `CJV_TOOLCHAIN`, upward per-directory overrides and `cangjie-sdk.toml` files, and the global default. `run` and `exec` share `resolve.ActiveRuntime` and `proxy.RunCmd`; `which` and `envsetup` inspect installed toolchains without auto-installing.
 
-`toolchain.SelectActive` evaluates explicit CLI selections (`+name`, `--toolchain`), `CJV_TOOLCHAIN`, per-directory overrides and `cangjie-sdk.toml` files, and the global default. `PrepareActive` runs pending recovery and locates the installation on disk, invoking its auto-install callback only when a valid official SDK is missing (invalid selections, corrupt records, and I/O errors are returned directly).
+`env` derives runtime paths from the installed SDK layout—including `runtime/lib/<platform>`, `tools/lib`, `lib/<backend>` on Unix, and bundled `third_party/llvm` and `third_party/python` runtime library/DLL directories shipped by `cjcj` and official SDKs—merging them with `stdx` paths into an explicit base environment. On Unix, tool proxies replace the current process via `execve`; on Windows—and for `cjv run` and `cjv exec`—`proxy.RunCmd` manages child execution, exit codes, and signal forwarding.
 
-`run` and `exec` share `resolve.ActiveRuntime` and `auto_install` policy; explicit `run --install` conflicts with `--no-auto-install`. `which` reads tool paths, while `envsetup` reads environments and validates project requirements without installation. `toolchain.ReadHostTargets` binds host identity, release, and platform for target commands, components, and proxies, preventing cross SDKs from being associated with another owner or release.
+## Distribution, settings, and self-management
 
-`env.Runtime` merges SDK paths and component variables into an explicitly supplied base environment to build a child process environment or `envsetup` shell script (`env` itself does not select toolchains; `resolve.ActiveRuntime` pairs active selection with `env.Runtime`, and `sdktools` owns tool paths). On Unix, proxies replace the current process via `execve`; on Windows—and for `cjv run` and `cjv exec`—`process.Run` manages child execution, exit codes, and signals.
+`dist.Source` lazily loads and caches `versions.json` for `lts`/`sts` alongside split `nightly.json` and `cjcj.json` manifests (falling back to `versions.json` channel entries when split files are absent, filtering `cjcj` to `>= 0.0.2`, and accepting both `mac-*` and `darwin-*` `stdx` platform keys on macOS). Retryable HTTP statuses (`408`, `429`, `5xx`) use a cancellable backoff loop, and SHA-256-verified downloads resume across invocations and populate `<CJV_HOME>/cache/`.
 
-## Distribution and downloads
+`config.SettingsFile` tracks keys explicitly defined in the user's `settings.toml` (`toml.MetaData.IsDefined`) under `settings.toml.lock` so `Update` writes only user-modified fields while unset fields continue inheriting from system fallback settings.
 
-`dist.Source` lazily loads and caches `versions.json` for LTS/STS and `nightly.json` for nightly, resolving components from the same channel data. `cjv` consumes static manifests; upstream scraping and manifest generation live in the separate `cangjie-version-manifest` repository.
-
-`Preparation` owns the installation lock, staging directory, and downloaded archives through publication and cleanup. Failures retain reusable partial downloads; successes clean only files owned by that operation, leaving user-supplied local archives and recovery journals untouched.
-
-Archive downloads and nightly `.sha256` sidecar requests share a cancellable retry loop. HTTP `408`, `429`, and `5xx` responses may retry, whereas permanent `4xx` errors and malformed content fail immediately (a `404` on a nightly sidecar indicates that the checksum has not been published yet). Downloads with an expected SHA-256 can resume across commands and verify the complete file; downloads without a hash resume only within a single operation.
-
-## Settings and self-management
-
-`config.SettingsFile` tracks which fields were explicitly set in each file: `Update` writes only explicitly modified fields so unset fields continue to inherit from system fallback settings, while `Save` can restore both values and field presence from a snapshot. Environment overrides remain temporary, validation precedes publication, and the in-memory cache is updated after a successful write.
-
-`reachable.Ensure` manages the installed `cjv` binary, proxy entry points, and environment scripts, configuring `PATH` according to caller policy. `selfupdate.Check` queries release metadata only, whereas `selfupdate.Update` verifies and replaces the executable and returns a status value for the CLI to render. Default and `mirror` builds implement GitHub and GitCode release discovery respectively.
+`selfupdate` unifies binary self-management and shell reachability: `Ensure` manages `<CJV_HOME>/bin/cjv`, proxy tool links, shell `env` scripts, and persistent `PATH` configuration; `Check` and `UpdateManaged` handle GitHub (default) and GitCode (`-tags=mirror`) release updates via a streaming `.new`/`.old` executable swap; and `UninstallHome` safely removes `<CJV_HOME>` (using a retired sibling directory and detached cleanup helper when running from the managed executable on Windows).

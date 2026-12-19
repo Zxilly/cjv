@@ -8,7 +8,7 @@ English | [中文](README.md)
 
 cjv is a version manager for the [Cangjie](https://cangjie-lang.cn/) SDK. It installs multiple toolchains, selects an SDK for each project, and routes commands such as `cjc` and `cjpm` to that SDK's tools.
 
-- Install and update LTS, STS, and nightly toolchains.
+- Install and update LTS, STS, nightly, and cjcj toolchains.
 - Declare project versions, components, and cross-compilation SDKs in `cangjie-sdk.toml`.
 - Manage stdx extension libraries, offline documentation, and local or custom SDKs.
 - Run on Linux, macOS, Windows, and HarmonyOS. SDK availability depends on the distribution source and platform.
@@ -57,7 +57,7 @@ cjv toolchain list-remote --channel lts
 cjv default lts
 ```
 
-`default` installs a missing toolchain before saving the selection. If LTS is unavailable for your platform, check STS or nightly.
+`default` installs a missing toolchain before saving the selection. If LTS is unavailable for your platform, check STS, nightly, or cjcj.
 
 ### Pin a project version
 

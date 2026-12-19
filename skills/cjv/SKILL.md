@@ -37,11 +37,17 @@ requested outcome. Match the user's language.
   Use `cjv pin <channel>` to write a concrete release while retaining existing
   component and target declarations; it prefers the installed channel release
   and does not install an SDK. `cjv pin --check` validates the current project's
-  pin without writing or using the network. Use `lts`, `sts`, or `nightly` only
-  when tracking a channel is wanted.
+  pin without writing or using the network. Use `lts`, `sts`, `nightly`, or `cjcj`
+  only when tracking a channel is wanted.
+- `cjcj` (`cjcj-dev/cjcj` self-hosted Cangjie distribution with generational ZGC
+  and LLVM 15) supports releases `>= 0.0.2` only (`cjcj`, `cjcj-0.0.2`, `cjcj-0.0`).
+  It always requires an explicit `cjcj` prefix (bare versions like `0.0.2` or `1.0.5`
+  never match `cjcj`), supports the `stdx` component and cross targets such as
+  `android`, `ohos`, `ios`, and `wasm`, and ships `cjcompat` and `cjhead` in addition
+  to standard SDK proxy tools.
 - `components` and `targets` in that file apply only when it selected the active
-  toolchain. Targets extend the host SDK and use suffixes such as `ohos` or
-  `android` rather than full platform tuples.
+  toolchain. Targets extend the host SDK and use suffixes such as `ohos`, `android`,
+  `ios`, or `wasm` rather than full platform tuples.
 - `cjv toolchain link` references an existing SDK directory and preserves it.
   Use `cjv toolchain import` for archives or URLs; imported copies are managed
   by cjv and removed when that toolchain is removed. Legacy archive/URL link
@@ -58,7 +64,7 @@ requested outcome. Match the user's language.
   `update` to advance it. Use `install --reinstall` to repair the same SDK while
   retaining selected components and targets. Nightly searches published history without downgrading
   unless `--allow-downgrade` is set. Hosts and tracking targets update together.
-  Use `component add --reinstall` and component link/import `--replace` for
+  Use `component add --reinstall`, `component link --replace`, and `toolchain import --replace` for
   their respective replacement operations. Legacy `--force` remains accepted.
 - Use `component --target <suffix>` for an installed matching cross SDK.
   Global `--quiet/-q` hides progress and `--verbose` enables debug logging;

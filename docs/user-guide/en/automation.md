@@ -57,7 +57,7 @@ cjv install lts --reinstall
 
 ## Update history and rollback
 
-Whenever updating a tracked channel (`lts`, `sts`, `nightly`) changes the release or SHA-256 digest of its host SDK or an installed cross target, `cjv` retains a complete snapshot of the previous toolchain group—including the host SDK, tracked cross targets, offline documentation, and `stdx`—under `<CJV_HOME>/history/`.
+Whenever updating a tracked channel (`lts`, `sts`, `nightly`, `cjcj`) changes the release or SHA-256 digest of its host SDK or an installed cross target, `cjv` retains a complete snapshot of the previous toolchain group—including the host SDK, tracked cross targets, offline documentation, and `stdx`—under `<CJV_HOME>/history/`.
 
 By default, each tracked channel retains its **2** most recent snapshots. Initial installations, `--reinstall` repairs of the same release, and standalone `target add` or `component add` operations do not create update snapshots. Fixed-version installations (such as `lts-1.0.5`) remain independent of tracking-channel history.
 
@@ -89,7 +89,7 @@ When building automation around `--json`, follow these compatibility rules:
 - **Per-command success payloads**: Success fields are specific to each command. Clients should ignore unrecognized object keys and enum values they do not use.
 - **Versioned schemas (`schema_version`)**: Payloads that include a `schema_version` field preserve existing field meanings and types within that version. Adding new optional fields does not increment `schema_version`; incompatible changes increment it.
 - **Unversioned payloads**: Existing commands without a `schema_version` field keep their current output structure; do not assume they share fields with other commands.
-- **Collections and optional fields**: Required collections are always JSON arrays (`[]` when empty), while optional fields may be omitted or `null` according to each command's existing behavior.
+- **Collections and optional fields**: In versioned (`schema_version`) payloads, required collections are always JSON arrays (`[]` when empty); unversioned legacy payloads (`install`, `update`, `check`) retain `null` for empty slices for compatibility, and optional fields may be omitted or `null` according to each command's existing behavior.
 - **Machine-readable error handling**: Always branch on the process exit code and `error.code`, never on the localized human-readable `error.message`.
 
 For example, an empty cache returns:

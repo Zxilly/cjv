@@ -23,7 +23,7 @@ cjv default lts
 cjc --version
 ```
 
-如果指定的官方工具链尚未安装，`cjv default` 会自动先下载并安装它，再保存默认选择。如果当前平台没有发布 LTS SDK，可以改查 `sts` 或 `nightly` 通道并替换为可用通道；你也可以重新运行 `cjv init`，由安装向导帮你选择可用通道。
+如果指定的官方工具链尚未安装，`cjv default` 会自动先下载并安装它，再保存默认选择。如果当前平台没有发布 LTS SDK，可以改查 `sts`、`nightly` 或 `cjcj` 通道并替换为可用通道；你也可以重新运行 `cjv init`，由安装向导帮你选择可用通道。
 
 全局默认工具链用于所有没有项目声明（`cangjie-sdk.toml`）且没有设置目录覆盖的目录。随时运行 `cjv show active` 即可查看当前生效的工具链及其选择来源。关于通道与版本号的完整语法，请参阅[工具链与版本](concepts/toolchains.md)。
 
@@ -90,7 +90,7 @@ cjv check
 cjv update
 ```
 
-`cjv check` 只查询已安装 SDK 和 `cjv` 本体的可用更新，不执行安装。`cjv update` 会更新所有已安装的跟踪通道（`lts`、`sts`、`nightly`），而固定版本（如 `lts-1.0.5`）和自定义工具链保持原样不变。
+`cjv check` 只查询已安装 SDK 和 `cjv` 本体的可用更新，不执行安装。`cjv update` 会更新所有已安装的跟踪通道（`lts`、`sts`、`nightly`、`cjcj`），而固定版本（如 `lts-1.0.5`）和自定义工具链保持原样不变。
 
 执行全量 `cjv update` 时是否同时检查或更新 `cjv` 本体，由 [`auto_self_update`](configuration.md#自动更新) 设置控制（默认为 `check`）。你也可以随时手动更新 `cjv` 本体：
 

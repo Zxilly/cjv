@@ -1,6 +1,6 @@
 # 交叉编译
 
-宿主工具链运行在主机平台（如 `linux-x64`）上，默认编译该平台的程序。交叉 SDK 运行在同一主机上，提供面向其他目标平台（如 `ohos` 或 `android`）的编译工具和目标库。
+宿主工具链运行在主机平台（如 `linux-x64`）上，默认编译该平台的程序。交叉 SDK 运行在同一主机上，提供面向其他目标平台（如 `ohos`、`android`、`ios` 或 `wasm`）的编译工具和目标库。
 
 `cjv` 将交叉 SDK 作为宿主[工具链](concepts/toolchains.md)的附加安装进行管理：交叉 SDK 的发行版本必须与所依附的宿主工具链完全一致，可用目标列表由分发清单决定。
 
@@ -19,7 +19,7 @@ cjv target list --toolchain sts --installed
 - **`cjv target list`** — 查询分发清单中为该宿主发行版发布的所有可用目标，并标出哪些已安装。
 - **`cjv target list --installed`** — 只读取本地安装状态，支持完全离线执行。
 
-指定目标参数（或在 [`cangjie-sdk.toml`](toolchain-file.md#组件与目标-sdkcomponents-与-targets) 中配置 `targets`）时，请只写目标后缀，例如 `ohos`、`android` 或 `ohos-arm32`，不要写 `linux-x64-ohos` 这样的完整宿主-目标平台名。安装命令支持重复传入 `--target` 或传入逗号分隔列表（如 `--target ohos,android`）。
+指定目标参数（或在 [`cangjie-sdk.toml`](toolchain-file.md#组件与目标-sdkcomponents-与-targets) 中配置 `targets`）时，请只写目标后缀，例如 `ohos`、`android`、`ios`、`wasm` 或 `ohos-arm32`，不要写 `linux-x64-ohos` 这样的完整宿主-目标平台名。安装命令支持重复传入 `--target` 或传入逗号分隔列表（如 `--target ohos,android`）。
 
 ## 使用目标 SDK
 
@@ -48,6 +48,6 @@ cjv component list --toolchain sts --target ohos
 cjv target remove ohos --toolchain sts
 ```
 
-运行 `cjv update` 更新跟踪通道（`lts`、`sts`、`nightly`）时，`cjv` 会先一并准备好新的宿主 SDK、已跟踪目标和已选组件，全部就绪后再统一原子发布。默认情况下，如果新版本缺少所需的目标或组件制品，`cjv` 会阻止更新并保留原有可用安装（`nightly` 通道会自动在已发布历史中查找满足全部目标和组件的兼容版本）。如果希望允许跳过并移除未发布的可选目标或组件，请传入 `--allow-missing`；具体规则见[命令参考](command-reference.md#安装与更新策略)。
+运行 `cjv update` 更新跟踪通道（`lts`、`sts`、`nightly`、`cjcj`）时，`cjv` 会先一并准备好新的宿主 SDK、已跟踪目标和已选组件，全部就绪后再统一原子发布。默认情况下，如果新版本缺少所需的目标或组件制品，`cjv` 会阻止更新并保留原有可用安装（`nightly` 通道会自动在已发布历史中查找满足全部目标和组件的兼容版本）。如果希望允许跳过并移除未发布的可选目标或组件，请传入 `--allow-missing`；具体规则见[命令参考](command-reference.md#安装与更新策略)。
 
 运行 `cjv target remove` 会移除所选交叉 SDK 及其目标组件，同时保留宿主工具链。交叉 SDK 依附于宿主工具链，不能直接设为全局默认或当前活跃工具链。

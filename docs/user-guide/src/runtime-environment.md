@@ -1,6 +1,6 @@
 # 运行命令与配置环境
 
-`<CJV_HOME>/bin` 中的 `cjc`、`cjpm` 等程序是 SDK 工具的代理入口。代理按[项目工具链](toolchain-file.md)规则选择 SDK，准备环境变量和动态库路径，并转发命令行参数和子进程退出码。
+`<CJV_HOME>/bin` 中的 `cjc`、`cjpm` 等程序（始终包含代理链接 `cjcompat` 与 `cjhead`，它们在激活 `cjcj` 工具链时解析到对应工具）是 SDK 工具的代理入口。代理按[项目工具链](toolchain-file.md)规则选择 SDK，准备环境变量和动态库路径，并转发命令行参数和子进程退出码。
 
 ## 运行 SDK 工具与自己的程序
 
@@ -57,7 +57,7 @@ cjv envsetup | Invoke-Expression
 
 - **`CANGJIE_HOME`** — 指向所选 SDK 安装的根目录。
 - **`PATH`** — 将 SDK 的编译器与工具目录前置加入 `PATH`。
-- **运行时动态库路径** — 按宿主操作系统设置动态库搜索路径：Linux 与鸿蒙使用 `LD_LIBRARY_PATH`，macOS 使用 `DYLD_LIBRARY_PATH`，Windows 使用 `PATH`。
+- **运行时动态库路径** — 按宿主操作系统设置动态库搜索路径：Linux 与鸿蒙使用 `LD_LIBRARY_PATH`，macOS 下官方 SDK 使用 `DYLD_LIBRARY_PATH`（`cjcj` 使用 `DYLD_FALLBACK_LIBRARY_PATH`，包含其附带的 `third_party/llvm/lib` 与 Python 动态库目录），Windows 使用 `PATH`。
 - **`stdx` 扩展库路径** — 如果该工具链已安装 [`stdx` 组件](concepts/components.md)，`cjv` 会自动注入 `CANGJIE_STDX_PATH_DYNAMIC` 和 `CANGJIE_STDX_PATH_STATIC`，分别指向组件的 `dynamic/` 与 `static/` 目录。
 
 ### 切换项目与恢复代理选择

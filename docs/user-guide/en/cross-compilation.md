@@ -1,6 +1,6 @@
 # Cross-compilation
 
-A host toolchain runs on the host platform (for example, `linux-x64`) and compiles programs for that platform by default. A cross SDK runs on the same host and provides compiler tools and libraries for another target platform, such as `ohos` or `android`.
+A host toolchain runs on the host platform (for example, `linux-x64`) and compiles programs for that platform by default. A cross SDK runs on the same host and provides compiler tools and libraries for another target platform, such as `ohos`, `android`, `ios`, or `wasm`.
 
 `cjv` manages cross SDKs as attachments to an installed host [toolchain](concepts/toolchains.md). A target SDK's release version always matches its host toolchain's release, and the set of available targets depends on what the upstream distribution manifest publishes for that release and host.
 
@@ -19,7 +19,7 @@ cjv target list --toolchain sts --installed
 - **`cjv target list`** queries the distribution manifest to show all targets published for that host release, marking which ones are already installed.
 - **`cjv target list --installed`** reads local installation state only and works completely offline.
 
-When naming a target on the command line or in [`cangjie-sdk.toml`](toolchain-file.md#components-and-targets), always write the target suffix—such as `ohos`, `android`, or `ohos-arm32`—rather than a full host-target platform key like `linux-x64-ohos`. Both `cjv install` and `cjv target add` accept repeated `--target` flags or comma-separated values (such as `--target ohos,android`).
+When naming a target on the command line or in [`cangjie-sdk.toml`](toolchain-file.md#components-and-targets), always write the target suffix—such as `ohos`, `android`, `ios`, `wasm`, or `ohos-arm32`—rather than a full host-target platform key like `linux-x64-ohos`. Both `cjv install` and `cjv target add` accept repeated `--target` flags or comma-separated values (such as `--target ohos,android`).
 
 ## Using a target SDK
 
@@ -48,6 +48,6 @@ cjv component list --toolchain sts --target ohos
 cjv target remove ohos --toolchain sts
 ```
 
-When you run `cjv update` on a tracked channel (`lts`, `sts`, `nightly`), `cjv` stages the updated host SDK, all of its installed cross targets, and all selected components before publishing them together in one atomic step. By default, if a required target or component is missing from the new release, `cjv` blocks the update and preserves your working installation (on `nightly`, it searches published history for a release that includes all required targets and components). If you want `cjv` to skip and remove unavailable optional targets or components during an update, pass `--allow-missing`; see the [Command reference](command-reference.md#installation-and-update-policies).
+When you run `cjv update` on a tracked channel (`lts`, `sts`, `nightly`, `cjcj`), `cjv` stages the updated host SDK, all of its installed cross targets, and all selected components before publishing them together in one atomic step. By default, if a required target or component is missing from the new release, `cjv` blocks the update and preserves your working installation (on `nightly`, it searches published history for a release that includes all required targets and components). If you want `cjv` to skip and remove unavailable optional targets or components during an update, pass `--allow-missing`; see the [Command reference](command-reference.md#installation-and-update-policies).
 
 To remove a cross SDK and its target components while keeping the host toolchain intact, run `cjv target remove`. Because a cross SDK is always attached to a host toolchain, it cannot be set as the global default or active toolchain on its own.

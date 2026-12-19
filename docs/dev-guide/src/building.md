@@ -35,7 +35,7 @@ go build -tags=mirror -o cjv-mirror ./cmd/cjv
 GOOS=linux GOARCH=arm64 go build -o cjv ./cmd/cjv
 ```
 
-发布平台清单统一定义在 `internal/target/catalog.go` 中，包括：
+发布平台清单统一定义在 `internal/target/target.go` 中，包括：
 
 - **Linux**：`amd64`、`arm64`
 - **macOS（`darwin`）**：`amd64`、`arm64`

@@ -23,7 +23,7 @@ cjv default lts
 cjc --version
 ```
 
-If the toolchain you pass to `cjv default` is not installed yet, `cjv` downloads and installs it automatically before saving it as the default. If `lts` does not publish an SDK for your platform yet, run `cjv toolchain list-remote` for `sts` or `nightly` and select that channel instead—or run `cjv init` again to let the interactive wizard pick an available channel for you.
+If the toolchain you pass to `cjv default` is not installed yet, `cjv` downloads and installs it automatically before saving it as the default. If `lts` does not publish an SDK for your platform yet, run `cjv toolchain list-remote` for `sts`, `nightly`, or `cjcj` and select that channel instead—or run `cjv init` again to let the interactive wizard pick an available channel for you.
 
 The global default toolchain is used whenever you are in a directory that does not have a project toolchain file or a local directory override. To see which toolchain is active in your current directory and why it was chosen, run:
 
@@ -97,7 +97,7 @@ cjv toolchain list
 
 ### Updating tracked channels
 
-When new versions of the Cangjie SDK are released, you can check for available updates or install them across all of your tracked channels (`lts`, `sts`, `nightly`):
+When new versions of the Cangjie SDK are released, you can check for available updates or install them across all of your tracked channels (`lts`, `sts`, `nightly`, `cjcj`):
 
 ```bash
 cjv check

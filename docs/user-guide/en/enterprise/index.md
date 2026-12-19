@@ -78,7 +78,7 @@ When publishing new releases to your [internal distribution server](distribution
 
 Before rolling out updates broadly, validate the setup using both an ordinary developer account and your actual CI service account:
 
-- Confirm that LTS/STS operations read `versions.json` and nightly operations read `nightly.json`, and that all resolved artifact URLs stay within approved internal hosts.
+- Confirm that LTS/STS operations read `versions.json`, nightly operations read `nightly.json`, and `cjcj` operations (if mirrored) read `cjcj.json`, and that all resolved artifact URLs stay within approved internal hosts.
 - Confirm that approved releases and components install cleanly, and that `cjv which cjc` and `cjc --version` identify the intended SDK.
 - Confirm that projects with prepared toolchains and dependencies build offline as expected.
 - Confirm that corporate CA certificates, proxy settings, and `NO_PROXY` rules work properly, and that missing requirements produce the expected errors when `auto_install` is disabled.

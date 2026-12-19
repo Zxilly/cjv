@@ -51,7 +51,7 @@ With no new components or targets, `install` for an installed toolchain can comp
 cjv update [toolchain]... [--allow-missing] [--allow-downgrade] [--no-self-update] [--dry-run]
 ```
 
-`cjv update` updates the named toolchains. When called without names, it uses the global `+name` selector if present, or otherwise updates all installed tracked channels (`lts`, `sts`, `nightly`). Pinned concrete versions remain unchanged, and custom toolchains have no official update source. Only a full `cjv update` (without names or `+name`) checks for or installs `cjv` self-updates according to [`auto_self_update`](configuration.md#automatic-updates); pass `--no-self-update` to skip that check.
+`cjv update` updates the named toolchains. When called without names, it uses the global `+name` selector if present, or otherwise updates all installed tracked channels (`lts`, `sts`, `nightly`, `cjcj`). Pinned concrete versions remain unchanged, and custom toolchains have no official update source. Only a full `cjv update` (without names or `+name`) checks for or installs `cjv` self-updates according to [`auto_self_update`](configuration.md#automatic-updates); pass `--no-self-update` to skip that check.
 
 Channel updates stage the host SDK, tracked cross targets, and components before replacing the active installation atomically. Any failure preserves or restores the previous installation.
 
@@ -117,7 +117,7 @@ Inspection commands do not install missing SDKs or components. `show installed` 
 ### toolchain list-remote
 
 ```text
-cjv toolchain list-remote [--channel all|lts|sts|nightly] [-t suffix] [--all-platforms] [--limit N]
+cjv toolchain list-remote [--channel all|lts|sts|nightly|cjcj] [-t suffix] [--all-platforms] [--limit N]
 ```
 
 Lists releases available in the remote distribution manifests. By default, it queries all channels for your current host platform. `--all-platforms` groups results across every platform, `--limit 0` removes the per-group version limit, and `-t` (`--target`) filters releases by cross-target suffix.
@@ -206,7 +206,8 @@ Opens local HTML documentation in your browser. Supported topics are `std`, `dev
 ### pin
 
 ```text
-cjv pin [toolchain] [--check]
+cjv pin [toolchain]
+cjv pin --check
 ```
 
 Writes `cangjie-sdk.toml` in the current directory with a resolved concrete release name while preserving existing `components` and `targets`. `--check` verifies that the project file pins a concrete release without writing to disk. See [Automation and JSON interfaces](automation.md#pin-a-project-version).
@@ -223,7 +224,8 @@ With no argument, display the global default; `none` clears it. Selecting a miss
 
 ```text
 cjv override set <toolchain> [--path <dir>]
-cjv override unset [--path <dir>] [--nonexistent]
+cjv override unset [--path <dir>]
+cjv override unset --nonexistent
 cjv override list
 ```
 
@@ -248,7 +250,7 @@ Updates individual settings in the active user settings file (default `~/.cjv/se
 cjv init [-y] [--default-toolchain <name>] [-c component]... [--no-modify-path]
 ```
 
-Installs `cjv` and SDK proxy entry points into `<CJV_HOME>/bin` and configures `PATH`. By default, `init` queries the channels available for your current platform and selects the first available channel in the order `lts`, `sts`, then `nightly`. The interactive wizard lists only channels available for your platform; if no channel can be confirmed, initialization exits with an error.
+Installs `cjv` and SDK proxy entry points into `<CJV_HOME>/bin` and configures `PATH`. By default, `init` queries the channels available for your current platform and selects the first available channel in the order `lts`, `sts`, `nightly`, then `cjcj`. The interactive wizard lists only channels available for your platform; if no channel can be confirmed, initialization exits with an error.
 
 | Option | Effect |
 | --- | --- |

@@ -6,15 +6,16 @@ The `dist_server` setting in [`settings.toml`](../configuration.md) (or the `CJV
 dist_server = "https://artifacts.corp.example/cjv/dist"
 ```
 
-Under that root URL, `cjv` reads two channel-specific manifest files:
+Under that root URL, `cjv` reads channel-specific manifest files on demand:
 
 ```text
 https://artifacts.corp.example/cjv/dist/versions.json  # LTS and STS channels
 https://artifacts.corp.example/cjv/dist/nightly.json   # nightly channel
+https://artifacts.corp.example/cjv/dist/cjcj.json      # optional cjcj channel (>= 0.0.2)
 ```
 
 - LTS and STS operations read `versions.json` only.
-- Nightly operations read `nightly.json` only.
+- Nightly operations read `nightly.json` (falling back to `channels.nightly` in `versions.json` when `nightly.json` returns 404), and `cjcj` operations read `cjcj.json` (falling back to `channels.cjcj` in `versions.json` when `cjcj.json` returns 404; `cjcj.json` may be omitted entirely on mirrors that do not distribute `cjcj`).
 - `cjv check` and `cjv update` load only the manifest files required by your locally installed channels.
 - Relative SDK and component `url` fields inside a manifest are resolved against `dist_server`, whereas absolute `https://` URLs are used exactly as written.
 
@@ -30,9 +31,11 @@ Enterprise artifact repository
     ├── dist/                         # dist_server points here
     │   ├── versions.json             # LTS / STS and their components
     │   ├── nightly.json              # nightly and its components
+    │   ├── cjcj.json                 # optional cjcj (>= 0.0.2) and its stdx
     │   ├── sdk/
     │   ├── components/
-    │   └── nightly/
+    │   ├── nightly/
+    │   └── cjcj/
     └── releases/                     # cjv archives and checksums.txt
 ```
 
@@ -105,9 +108,11 @@ Every SDK entry contains `name`, `url`, and `sha256`. On upstream nightly builds
 
 The version key under `versions` determines the toolchain version name, while `url` identifies the archive file to download. When first installing or explicitly updating the tracked `nightly` channel, `cjv` starts from `latest` and searches published history in `nightly.json` if required components or cross targets are missing from the newest build (without downgrading an existing installation unless `--allow-downgrade` is passed). A full pinned nightly name selects that exact release directly.
 
+`cjcj.json` uses the exact same single-channel top-level structure (`latest`, `versions`, and optional `components` for `stdx`). Every `cjcj` SDK entry requires a 64-character `sha256` digest, and only versions `>= 0.0.2` are exposed to clients.
+
 ## Component format
 
-Within each channel object (`channels.lts`, `channels.sts`, or the top level of `nightly.json`), `components` is indexed by version. `docs` and `stdx-docs` each point to a single archive per version, whereas `stdx` is further indexed by component platform:
+Within each channel object (`channels.lts`, `channels.sts`, or the top level of `nightly.json` / `cjcj.json`), `components` is indexed by version. `docs` and `stdx-docs` each point to a single archive per version, whereas `stdx` is further indexed by component platform:
 
 ```jsonc
 {
@@ -136,7 +141,7 @@ When updating your internal mirror, follow this sequence so clients never see a 
 1. Mirror and verify all approved SDK, cross-target, and component archives.
 2. Compute the 64-character SHA-256 digest for each SDK archive and component archive.
 3. Upload all archives to their target paths first and verify `HTTPS GET` access from a standard client account.
-4. Generate `versions.json` and `nightly.json` independently, retaining every exact version still referenced by project `cangjie-sdk.toml` files.
+4. Generate `versions.json`, `nightly.json`, and (when mirroring `cjcj`) `cjcj.json` independently, retaining every exact version still referenced by project `cangjie-sdk.toml` files.
 5. Atomically replace the manifest files on the server, advancing `latest` only after all artifacts for that release are in place.
 
 See [Publication and validation](index.md#publication-and-validation) for the end-to-end client verification checklist.

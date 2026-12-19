@@ -78,7 +78,7 @@ cjv default corp-sdk
 
 验收时请分别使用普通研发用户账户和实际 CI 服务账户检查以下事项：
 
-- LTS/STS 和 nightly 分别读取 `versions.json`、`nightly.json`，且所有制品 URL 均在批准的内网范围内。
+- LTS/STS、nightly 及（如已镜像）`cjcj` 分别读取 `versions.json`、`nightly.json`、`cjcj.json`，且所有制品 URL 均在批准的内网范围内。
 - 批准版本及组件能正常安装，`cjv which cjc` 和 `cjc --version` 指向预期 SDK。
 - 断网后，已准备好工具链及依赖的项目仍能正常离线构建。
 - 企业私有 CA、代理和 `NO_PROXY` 正常生效，缺失项在关闭自动补装时按预期报错。

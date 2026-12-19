@@ -10,7 +10,7 @@ cjv toolchain import remote-sdk https://example.com/cangjie-sdk.tar.gz
 
 这三条命令使用各自独立的名称，可以分别执行。注册自定义工具链不会修改当前的全局默认工具链；如果需要将其设为默认，请运行 `cjv default <name>`，或者在项目的 [`cangjie-sdk.toml`](toolchain-file.md) 中配置 `channel = "<name>"`。
 
-指定的名称必须符合[自定义工具链命名规则](concepts/toolchains.md#通道与名称)，不能使用 `lts`、`sts`、`nightly` 等官方名称。
+指定的名称必须符合[自定义工具链命名规则](concepts/toolchains.md#通道与名称)，不能使用 `lts`、`sts`、`nightly`、`cjcj` 等保留通道或版本名称。
 
 ## 目录与归档的区别
 

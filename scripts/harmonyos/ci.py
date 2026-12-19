@@ -22,7 +22,7 @@ EMULATOR_LIBRARIES = [
 ]
 PACKAGES = [
     "./internal/ohos/...", "./internal/config", "./internal/env", "./internal/fsops",
-    "./internal/target", "./internal/cjverr", "./internal/i18n", "./internal/retry",
+    "./internal/target", "./internal/cjverr", "./internal/i18n",
 ]
 
 
@@ -32,7 +32,14 @@ def run(*args, **kwargs):
 
 
 def target_env():
-    return dict(os.environ, GOOS="openharmony", GOARCH="amd64", CGO_ENABLED="0")
+    return dict(
+        os.environ,
+        GOOS="openharmony",
+        GOARCH="amd64",
+        CGO_ENABLED="0",
+        GOENV="off",
+        GOTOOLCHAIN="local",
+    )
 
 
 def build():

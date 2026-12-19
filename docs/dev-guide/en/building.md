@@ -35,14 +35,14 @@ You can cross-compile `cjv` for other operating systems and architectures using 
 GOOS=linux GOARCH=arm64 go build -o cjv ./cmd/cjv
 ```
 
-The authoritative catalog of release platforms lives in `internal/target/catalog.go`:
+The authoritative catalog of release platforms lives in `internal/target/target.go`:
 
 - **Linux**: `amd64` and `arm64`
 - **macOS (`darwin`)**: `amd64` and `arm64`
 - **Windows**: `amd64`
 - **OpenHarmony (`openharmony`)**: `amd64` and `arm64`
 
-Whenever you update `internal/target/catalog.go`, regenerate the derived files across the repository:
+Whenever you update `internal/target/target.go`, regenerate the derived files across the repository:
 
 ```bash
 go generate ./...

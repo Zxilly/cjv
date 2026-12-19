@@ -6,14 +6,15 @@
 dist_server = "https://artifacts.corp.example/cjv/dist"
 ```
 
-`cjv` 会按通道在该根地址下读取两个独立的清单文件：
+`cjv` 会按通道在该根地址下按需读取独立的清单文件：
 
 ```text
 https://artifacts.corp.example/cjv/dist/versions.json  # LTS / STS
 https://artifacts.corp.example/cjv/dist/nightly.json   # nightly
+https://artifacts.corp.example/cjv/dist/cjcj.json      # 可选 cjcj 通道（>= 0.0.2）
 ```
 
-- LTS 和 STS 操作只读取 `versions.json`；nightly 操作只读取 `nightly.json`。
+- LTS 和 STS 操作只读取 `versions.json`；nightly 操作读取 `nightly.json`（未提供 `nightly.json` 返回 404 时回退查找 `versions.json` 中的 `channels.nightly`）；`cjcj` 操作读取 `cjcj.json`（未提供 `cjcj.json` 返回 404 时回退查找 `versions.json` 中的 `channels.cjcj`；不分发 `cjcj` 的内网源可完全省略 `cjcj.json`）。
 - `cjv check` 与 `cjv update` 仅根据本机已安装的通道按需加载对应文件。
 - 清单中相对路径形式的 SDK 与组件 `url` 以分发根（`dist_server`）为基准解析，绝对 URL 则完全按清单中的原值请求。
 
@@ -29,9 +30,11 @@ https://artifacts.corp.example/cjv/dist/nightly.json   # nightly
     ├── dist/                         # dist_server 指向这里
     │   ├── versions.json             # LTS / STS 及其组件
     │   ├── nightly.json              # nightly 及其组件
+    │   ├── cjcj.json                 # 可选 cjcj（>= 0.0.2）及其 stdx
     │   ├── sdk/
     │   ├── components/
-    │   └── nightly/
+    │   ├── nightly/
+    │   └── cjcj/
     └── releases/                     # cjv 本体归档和 checksums.txt
 ```
 
@@ -104,6 +107,8 @@ https://artifacts.corp.example/cjv/dist/nightly.json   # nightly
 
 `versions` 中的版本键决定工具链名称，`url` 则精确定位下载归档。`nightly` 首次安装或显式更新以 `latest` 为起点，并根据所需的交叉目标和组件在清单历史中查找兼容版本（默认不降级）；固定完整版本名时则直接选用对应版本。
 
+`cjcj.json` 采用完全相同的单通道顶层结构（`latest`、`versions` 及用于 `stdx` 的可选 `components`）。每个 `cjcj` SDK 条目都必须包含 64 位 `sha256` 校验和，客户端仅暴露 `>= 0.0.2` 的版本。
+
 ## 组件格式
 
 每个通道对象的 `components` 字段按版本号索引。`docs` 与 `stdx-docs` 在每个版本下各对应一个归档对象；`stdx` 则进一步按组件平台标识索引：
@@ -135,7 +140,7 @@ https://artifacts.corp.example/cjv/dist/nightly.json   # nightly
 1. 镜像并校验所有批准版本的宿主 SDK、交叉 SDK 与组件归档。
 2. 计算每个 SDK 的 SHA-256；组件归档也建议计算并写入清单。
 3. 先上传发布所有归档文件，并用普通终端账户验证 `HTTPS GET` 可正常访问。
-4. 分别生成 `versions.json` 与 `nightly.json`，并保留项目工具链文件仍在引用的全部精确版本。
+4. 分别生成 `versions.json`、`nightly.json` 及（需要分发 `cjcj` 时）`cjcj.json`，并保留项目工具链文件仍在引用的全部精确版本。
 5. 原子替换对应的清单文件；确认该版本的所有制品齐全后再推进清单中的 `latest`。
 
 客户端验收检查项见[企业与离线部署](index.md#发布和验收)。

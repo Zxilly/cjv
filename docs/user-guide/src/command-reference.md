@@ -51,7 +51,7 @@ cjv install nightly -c stdx,docs
 cjv update [toolchain]... [--allow-missing] [--allow-downgrade] [--no-self-update] [--dry-run]
 ```
 
-`update` 指定名称时只处理列出的工具链；省略名称时优先使用全局 `+name`，否则更新所有已安装的跟踪通道（`lts`、`sts`、`nightly`）。固定版本保持不变，自定义工具链没有官方更新源。只有不带名称且不带 `+name` 的全量更新才会按 [`auto_self_update`](configuration.md#自动更新) 检查或更新 `cjv` 本体；传入 `--no-self-update` 可跳过该检查。
+`update` 指定名称时只处理列出的工具链；省略名称时优先使用全局 `+name`，否则更新所有已安装的跟踪通道（`lts`、`sts`、`nightly`、`cjcj`）。固定版本保持不变，自定义工具链没有官方更新源。只有不带名称且不带 `+name` 的全量更新才会按 [`auto_self_update`](configuration.md#自动更新) 检查或更新 `cjv` 本体；传入 `--no-self-update` 可跳过该检查。
 
 通道升级会先在暂存区准备好宿主 SDK、已跟踪目标和组件，全部准备完成后再原子替换安装；若失败则保留或恢复原安装，固定版本独立保留。
 
@@ -117,7 +117,7 @@ cjv cache prune [--max-age 720h]
 ### toolchain list-remote
 
 ```text
-cjv toolchain list-remote [--channel all|lts|sts|nightly] [-t suffix] [--all-platforms] [--limit N]
+cjv toolchain list-remote [--channel all|lts|sts|nightly|cjcj] [-t suffix] [--all-platforms] [--limit N]
 ```
 
 远程列表默认查询所有通道在当前主机平台下的可用版本。`--all-platforms` 按所有平台分组显示，`--limit 0` 不限制每组显示的版本数，`-t`（`--target`）按交叉目标后缀过滤。
@@ -206,7 +206,8 @@ cjv doc [topic] [--path] [--toolchain <tc>]
 ### pin
 
 ```text
-cjv pin [toolchain] [--check]
+cjv pin [toolchain]
+cjv pin --check
 ```
 
 写入当前目录的 `cangjie-sdk.toml`，固定具体发行版并保留已有的 `components` 和 `targets`。`--check` 只验证项目文件是否固定了具体发行版，不修改文件。详见[自动化与 JSON 接口](automation.md#固定项目版本)。
@@ -223,7 +224,8 @@ cjv default [toolchain]
 
 ```text
 cjv override set <toolchain> [--path <dir>]
-cjv override unset [--path <dir>] [--nonexistent]
+cjv override unset [--path <dir>]
+cjv override unset --nonexistent
 cjv override list
 ```
 
@@ -248,7 +250,7 @@ cjv set home <path>
 cjv init [-y] [--default-toolchain <name>] [-c component]... [--no-modify-path]
 ```
 
-`init` 安装 `cjv` 命令入口并配置 `PATH`。它会查询当前平台的可用通道，按 `lts`、`sts`、`nightly` 的顺序自动选择第一个可用通道。交互式菜单只列出当前平台可用的通道；如果无法确认任何可用通道，初始化会报错退出。
+`init` 安装 `cjv` 命令入口并配置 `PATH`。它会查询当前平台的可用通道，按 `lts`、`sts`、`nightly`、`cjcj` 的顺序自动选择第一个可用通道。交互式菜单只列出当前平台可用的通道；如果无法确认任何可用通道，初始化会报错退出。
 
 | 选项 | 作用 |
 | --- | --- |

@@ -8,7 +8,7 @@
 
 cjv 是 [仓颉](https://cangjie-lang.cn/) SDK 的版本管理器。它可以安装多套工具链，为项目选择 SDK 版本，并通过 `cjc`、`cjpm` 等命令入口调用对应的工具。
 
-- 安装、更新 LTS、STS 和 nightly 工具链。
+- 安装、更新 LTS、STS、nightly 和 cjcj 工具链。
 - 使用 `cangjie-sdk.toml` 声明项目需要的版本、组件和交叉编译 SDK。
 - 管理 stdx 扩展库、离线文档，以及本地或自定义 SDK。
 - 在 Linux、macOS、Windows 和鸿蒙上使用；各平台可用的 SDK 以分发源为准。
@@ -57,7 +57,7 @@ cjv toolchain list-remote --channel lts
 cjv default lts
 ```
 
-`default` 会先安装缺失的工具链，再保存默认选择。所选平台没有 LTS 时，可查询 STS 或 nightly。
+`default` 会先安装缺失的工具链，再保存默认选择。所选平台没有 LTS 时，可查询 STS、nightly 或 cjcj。
 
 ### 为项目固定版本
 

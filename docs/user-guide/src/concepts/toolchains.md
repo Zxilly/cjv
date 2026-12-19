@@ -2,7 +2,7 @@
 
 工具链是一份仓颉 SDK 安装，包含编译器（`cjc`）、包管理器（`cjpm`）、构建工具和运行时库。cjv 将工具链安装在 `<CJV_HOME>/toolchains/` 下，将可选[组件](components.md)（`stdx` 和离线文档）存放在独立目录中。
 
-`cjv` 支持多种类型的工具链：最常见的是跟踪官方发布通道（`lts`、`sts` 和 `nightly`）的工具链，同时也可以安装官方清单中的特定固定版本、其他主机平台的工具链，以及来自本机目录或归档文件的[自定义工具链](#自定义-sdk)。
+`cjv` 支持多种类型的工具链：最常见的是跟踪发布通道（`lts`、`sts`、`nightly` 和 `cjcj`）的工具链，同时也可以安装版本清单中的特定固定版本、其他主机平台的工具链，以及来自本机目录或归档文件的[自定义工具链](#自定义-sdk)。
 
 ## 通道与名称
 
@@ -12,7 +12,7 @@
 [<channel>-]<version>[-<host>]
 <channel>[-<date>][-<host>]
 
-<channel>       = lts|sts|nightly
+<channel>       = lts|sts|nightly|cjcj
 <version>       = <major.minor>|<major.minor.patch>|<nightly-version>
 <date>          = YYYY-MM-DD
 <host>          = <os>-<arch>
@@ -25,16 +25,18 @@
 | `lts` | 跟踪长期支持通道（Long-Term Support） |
 | `sts` | 跟踪短期支持通道（Short-Term Support） |
 | `nightly` | 跟踪已发布清单中的每日开发构建通道 |
-| `lts-1.0.5` | 固定通道中的具体发行版本 |
-| `1.0.5` | 省略通道前缀，由 `cjv` 在稳定通道中查找匹配版本 |
-| `sts-1.2`、`1.2` | 选择该次版本系列中的最新稳定补丁版本 |
+| `cjcj` | 跟踪自举 `cjcj` 发行通道（仅支持 `>= 0.0.2`） |
+| `lts-1.0.5`、`cjcj-0.0.2` | 固定通道中的具体发行版本 |
+| `1.0.5` | 省略通道前缀，由 `cjv` 在 `lts`、`sts`、`nightly` 通道中查找匹配版本 |
+| `sts-1.2`、`1.2`、`cjcj-0.0` | 选择该次版本系列中的最新补丁版本 |
 | `nightly-2026-10-04` | 选择该日期发布的最新 nightly 构建 |
 | `my-sdk` | 使用 `cjv toolchain link` 创建的自定义工具链 |
 
-表中的版本号和日期仅用于演示名称语法。要查询当前分发源为你的平台实际发布了哪些版本，请运行 `cjv toolchain list-remote`：
+表中的版本号和日期仅用于演示名称语法。省略通道前缀的裸版本选择器（如 `1.0.5`、`1.2`、`2026-10-04`）在本地与远端查询中均按顺序仅在 `lts`、`sts`、`nightly` 中匹配，`cjcj` 版本必须显式写出 `cjcj` 前缀（如 `cjcj`、`cjcj-0.0.2`、`cjcj-0.0`）。要查询当前分发源为你的平台实际发布了哪些版本，请运行 `cjv toolchain list-remote`：
 
 ```bash
 cjv toolchain list-remote --channel lts
+cjv toolchain list-remote --channel cjcj
 cjv toolchain list-remote --channel nightly --limit 10
 ```
 
@@ -60,6 +62,15 @@ cjv install lts-1.0.5
 由于 `nightly` 构建发布频繁，有时最新一次 nightly 构建可能尚未包含某个可选组件（如 `stdx`、`docs`）或交叉编译 SDK。
 
 首次安装或显式更新 `nightly` 通道时，`cjv` 会综合考虑你请求的（或该通道上已安装的）组件与交叉 SDK 集合，自动在 `nightly.json` 保留的历史记录中查找最新的兼容版本。默认情况下，`cjv` 不会将已安装的 `nightly` 降级到更旧的版本；如果允许选择更旧的兼容 nightly 构建，可以传入 `--allow-downgrade`。其他安装与更新策略详见[命令参考](../command-reference.md#安装与更新策略)。
+
+### `cjcj` 通道
+
+`cjcj` 通道分发来自 [`cjcj-dev/cjcj`](https://github.com/cjcj-dev/cjcj/releases) 的自举仓颉编译器发行版（结合分代 ZGC 运行时与 LLVM 15 后端）：
+
+- **支持的版本范围** — `cjv` 仅支持 **`0.0.2` 及以上**（`>= 0.0.2`）的 `cjcj` 发行版，低于 `0.0.2` 的早期标签会被拒绝。
+- **显式前缀隔离** — 始终需要显式写出 `cjcj` 前缀（`cjcj`、`cjcj-0.0.2`、`cjcj-0.0`），不带通道前缀的裸版本号不会解析到 `cjcj`。
+- **工具、组件与交叉目标** — `cjcj` 除 `cjc`、`cjpm` 等常规工具外还包含 `cjcompat` 与 `cjhead`，提供 `stdx` 扩展库组件（不发布 `docs` / `stdx-docs` 离线 HTML 文档），并支持 `android`、`ohos`、`ios`、`wasm` 等交叉编译目标。
+- **上游归档来源** — 未配置企业内部 `dist_server` 时，`cjcj` 发行归档直接从 GitHub Releases 下载，不做国内镜像地址改写。
 
 ## 主机平台
 

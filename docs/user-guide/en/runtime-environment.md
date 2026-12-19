@@ -1,6 +1,6 @@
 # Running commands and setting the environment
 
-The `cjc`, `cjpm`, and other executables in `<CJV_HOME>/bin` are proxies for SDK tools. Each proxy selects an SDK using the [project toolchain](toolchain-file.md) rules, prepares environment variables and library paths, and forwards command-line arguments and the child process exit code.
+The `cjc`, `cjpm`, and other executables in `<CJV_HOME>/bin` (including `cjcompat` and `cjhead`, which resolve when a `cjcj` toolchain is active) are proxies for SDK tools. Each proxy selects an SDK using the [project toolchain](toolchain-file.md) rules, prepares environment variables and library paths, and forwards command-line arguments and the child process exit code.
 
 ## Running SDK tools and compiled programs
 
@@ -59,7 +59,7 @@ Whether you run a command via a proxy, `cjv run`, `cjv exec`, or `cjv envsetup`,
 
 - **`CANGJIE_HOME`** — Points to the root directory of the selected SDK installation.
 - **`PATH`** — Prepends the SDK's compiler and tool directories so that internal tools resolve directly to that SDK.
-- **Dynamic library search paths** — Configures runtime library paths according to the host operating system: `LD_LIBRARY_PATH` on Linux and HarmonyOS, `DYLD_LIBRARY_PATH` on macOS, and `PATH` on Windows.
+- **Dynamic library search paths** — Configures runtime library paths according to the host operating system: `LD_LIBRARY_PATH` on Linux and HarmonyOS, `DYLD_LIBRARY_PATH` on macOS for official SDKs (`DYLD_FALLBACK_LIBRARY_PATH` for `cjcj`, including bundled `third_party/llvm/lib` and Python library directories), and `PATH` on Windows.
 - **`stdx` library paths** — When the [`stdx` component](concepts/components.md) is installed for the selected toolchain, `cjv` automatically sets `CANGJIE_STDX_PATH_DYNAMIC` and `CANGJIE_STDX_PATH_STATIC` to point to the component's `dynamic/` and `static/` directories.
 
 ### Switching projects after `envsetup`

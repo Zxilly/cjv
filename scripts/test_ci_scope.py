@@ -22,7 +22,7 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(scope.scopes_for([path]), {"go", "installers", "hmos"})
 
     def test_platform_contract_rechecks_browser(self):
-        for path in ["internal/target/platforms.go", "scripts/gen-platform-surfaces.go", ".goreleaser.yml"]:
+        for path in ["internal/target/target.go", "scripts/gen-platform-surfaces.go", ".goreleaser.yml"]:
             self.assertEqual(scope.scopes_for([path]), {"go", "installers", "hmos", "web"})
 
     def test_installer_and_release_changes(self):

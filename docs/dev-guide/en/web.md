@@ -20,12 +20,12 @@ pnpm dev
 | `src/root.tsx` | HTML document, SEO metadata, and framework hydration components |
 | `src/App.tsx` | Installation landing page layout, mirror toggle, and download interactions |
 | `src/hooks/use-platform.ts` | Browser platform detection and download recommendations |
-| `src/generated/platforms.ts` | Frontend platform catalog generated from Go (`internal/target/catalog.go`) |
+| `src/generated/platforms.ts` | Frontend platform catalog generated from Go (`internal/target/target.go`) |
 | `src/lib/i18n.ts`, `src/locales/` | Language selection and Lingui message catalogs |
 | `src/style.css`, `src/components/` | Theme tokens and UI components |
 | `public/install.sh`, `public/install.ps1` | Public Unix and PowerShell installer scripts |
 
-To change the set of supported release platforms, update `internal/target/catalog.go` in Go and run `go generate ./...` from the repository root—never edit `src/generated/platforms.ts` by hand.
+To change the set of supported release platforms, update `internal/target/target.go` in Go and run `go generate ./...` from the repository root—never edit `src/generated/platforms.ts` by hand.
 
 ## Platform detection
 

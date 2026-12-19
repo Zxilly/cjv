@@ -27,13 +27,13 @@ cjv component remove stdx-docs
 - 组件名可以传入多个参数，也可以用逗号分隔（如 `stdx,docs`）。
 - `cjv component add` 默认跳过已安装的组件；加上 `--reinstall` 可以重新下载安装。
 
-实际可下载的组件制品取决于所选通道、版本和平台。自定义工具链没有上游官方清单记录，因此无法通过 `cjv component add` 下载官方组件。在团队项目中，也可以在 [`cangjie-sdk.toml`](../toolchain-file.md) 中声明 `components`，由自动安装按需补齐。
+实际可下载的组件制品取决于所选通道、版本和平台（例如 `cjcj` 通道提供 `stdx`，不发布 `docs` 与 `stdx-docs`）。自定义工具链没有上游官方清单记录，因此无法通过 `cjv component add` 下载官方组件。在团队项目中，也可以在 [`cangjie-sdk.toml`](../toolchain-file.md) 中声明 `components`，由自动安装按需补齐。
 
 `component list --names-only` 单列打印名称；全局 `--quiet` / `-q` 只关闭进度，在命令前后含义相同。旧 `add --force` 和 `link --force` 分别保留为 `--reinstall` 和 `--replace` 的隐藏兼容标志。
 
 ### 更新行为
 
-运行 `cjv update` 升级跟踪通道（`lts`、`sts`、`nightly`）时，`cjv` 会将宿主 SDK 和已选组件作为同一事务一并更新；固定版本（如 `lts-1.0.5`）的组件保持不变。通过 `component link` 挂载的本地 `stdx` 在通道更新后仍保留原本地链接。
+运行 `cjv update` 升级跟踪通道（`lts`、`sts`、`nightly`、`cjcj`）时，`cjv` 会将宿主 SDK 和已选组件一并原子更新；固定版本（如 `lts-1.0.5`）的组件保持不变。通过 `component link` 挂载的本地 `stdx` 在通道更新后仍保留原本地链接。
 
 ## 链接本地 `stdx`
 

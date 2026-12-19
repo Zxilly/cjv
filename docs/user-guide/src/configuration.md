@@ -26,8 +26,8 @@ auto_install = true
 | `auto_install` | `true`（自动补齐所选工具链的缺失项） | `cjv set auto-install <true\|false>` |
 | `home` | 数据目录路径，默认为 `~/.cjv` | `cjv set home <path>` |
 | `default_host` | 默认主机平台，默认自动检测 | `cjv set default-host <goos-goarch>` |
-| `manifest_url` | 默认 LTS/STS 清单地址；`nightly` 使用同目录的 `nightly.json` | 编辑 `settings.toml` |
-| `dist_server` | 同时提供 `versions.json` 和 `nightly.json` 的根地址 | 编辑 `settings.toml` |
+| `manifest_url` | 默认 LTS/STS 清单地址；`nightly` 与 `cjcj` 使用同目录的 `nightly.json` 和 `cjcj.json` | 编辑 `settings.toml` |
+| `dist_server` | 提供 `versions.json`、`nightly.json` 及可选 `cjcj.json` 的根地址 | 编辑 `settings.toml` |
 | `link_mode` | `hardlink` 或 `copy`，默认 `hardlink` | 编辑 `settings.toml` |
 | `overrides` | 目录路径到工具链名称的映射表 | `cjv override set` / `cjv override unset` |
 

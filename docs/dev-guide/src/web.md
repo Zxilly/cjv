@@ -24,12 +24,12 @@ pnpm dev
 | `src/root.tsx` | HTML 文档、SEO 元信息与 hydration 入口组件 |
 | `src/App.tsx` | 安装页面布局、镜像源切换与下载交互 |
 | `src/hooks/use-platform.ts` | 浏览器平台识别与下载建议 |
-| `src/generated/platforms.ts` | 由 Go 平台清单（`internal/target/catalog.go`）生成的前端数据 |
+| `src/generated/platforms.ts` | 由 Go 平台清单（`internal/target/target.go`）生成的前端数据 |
 | `src/lib/i18n.ts`、`src/locales/` | 语言选择与 Lingui 翻译目录 |
 | `src/style.css`、`src/components/` | 主题样式和界面组件 |
 | `public/install.sh`、`public/install.ps1` | 公开分发的 Unix 与 PowerShell 安装脚本 |
 
-修改支持的发布平台时，请更新 Go 的 `internal/target/catalog.go` 清单并在仓库根目录运行 `go generate ./...`，不要直接手动编辑生成的 `src/generated/platforms.ts`。
+修改支持的发布平台时，请更新 Go 的 `internal/target/target.go` 清单并在仓库根目录运行 `go generate ./...`，不要直接手动编辑生成的 `src/generated/platforms.ts`。
 
 ## 平台检测
 

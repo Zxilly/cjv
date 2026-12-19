@@ -2,7 +2,7 @@
 
 A toolchain is one Cangjie SDK installation containing the compiler (`cjc`), package manager (`cjpm`), build tools, and runtime libraries. cjv stores toolchains under `<CJV_HOME>/toolchains/` and optional [components](components.md) (`stdx` and offline documentation) in separate directories.
 
-`cjv` supports several kinds of toolchains. The most common track the official release channels—`lts`, `sts`, and `nightly`—but `cjv` can also install specific pinned versions from the release manifests, toolchains for alternate host platforms, and [custom toolchains](#custom-sdks) from local directories or archives.
+`cjv` supports several kinds of toolchains. The most common track the release channels—`lts`, `sts`, `nightly`, and `cjcj`—but `cjv` can also install specific pinned versions from the release manifests, toolchains for alternate host platforms, and [custom toolchains](#custom-sdks) from local directories or archives.
 
 ## Channels and names
 
@@ -12,7 +12,7 @@ Standard release channel and version toolchain names follow this form:
 [<channel>-]<version>[-<host>]
 <channel>[-<date>][-<host>]
 
-<channel>       = lts|sts|nightly
+<channel>       = lts|sts|nightly|cjcj
 <version>       = <major.minor>|<major.minor.patch>|<nightly-version>
 <date>          = YYYY-MM-DD
 <host>          = <os>-<arch>
@@ -25,16 +25,18 @@ Here is how the different toolchain selectors work in practice:
 | `lts` | Track the Long-Term Support release channel |
 | `sts` | Track the Short-Term Support release channel |
 | `nightly` | Track development builds published in the nightly manifest |
-| `lts-1.0.5` | Pin a specific version within a channel |
-| `1.0.5` | Omit the channel prefix and let `cjv` find the matching release |
-| `sts-1.2`, `1.2` | Select the latest stable patch within that minor version series |
+| `cjcj` | Track the self-hosted `cjcj` distribution (`>= 0.0.2`) |
+| `lts-1.0.5`, `cjcj-0.0.2` | Pin a specific version within a channel |
+| `1.0.5` | Omit the channel prefix and let `cjv` find a matching `lts`, `sts`, or `nightly` release |
+| `sts-1.2`, `1.2`, `cjcj-0.0` | Select the latest patch within that minor version series |
 | `nightly-2026-10-04` | Select the latest published nightly build for that date |
 | `my-sdk` | A custom toolchain registered with `cjv toolchain link` |
 
-The version numbers and dates in the table above illustrate the naming syntax. To see which versions are actually published by your distribution source for your platform, run `cjv toolchain list-remote`:
+The version numbers and dates in the table above illustrate the naming syntax. Bare version selectors without a channel prefix (such as `1.0.5`, `1.2`, or `2026-10-04`) search `lts`, `sts`, and `nightly` in that order across both local and remote lookups—`cjcj` releases always require an explicit `cjcj` prefix (`cjcj`, `cjcj-0.0.2`, `cjcj-0.0`). To see which versions are actually published by your distribution source for your platform, run `cjv toolchain list-remote`:
 
 ```bash
 cjv toolchain list-remote --channel lts
+cjv toolchain list-remote --channel cjcj
 cjv toolchain list-remote --channel nightly --limit 10
 ```
 
@@ -60,6 +62,15 @@ Shorthand selectors—such as a minor version (`sts-1.2`) or a nightly date (`ni
 Nightly builds are published frequently, and occasionally a newest nightly build may not yet include every optional component (`stdx`, `docs`) or cross-compilation target SDK.
 
 When you first install or explicitly update the `nightly` channel, `cjv` checks which components and cross targets are required (either requested on the command line or already installed on your local `nightly` toolchain) and automatically searches the published history in `nightly.json` for the newest compatible release. By default, `cjv` will not downgrade an already-installed `nightly` toolchain to an older build; if you want to permit stepping back to an older compatible nightly, pass `--allow-downgrade`. See [Installation and update policies](../command-reference.md#installation-and-update-policies) in the Command reference for full details.
+
+### The `cjcj` channel
+
+The `cjcj` channel distributes releases from [`cjcj-dev/cjcj`](https://github.com/cjcj-dev/cjcj/releases), a self-hosted Cangjie compiler distribution pairing generational ZGC runtime support with an LLVM 15 backend:
+
+- **Supported versions** — `cjv` supports `cjcj` releases **`0.0.2` and newer** only (`>= 0.0.2`); older pre-`0.0.2` tags are rejected.
+- **Explicit prefix isolation** — Always include the `cjcj` prefix (`cjcj`, `cjcj-0.0.2`, `cjcj-0.0`). Bare version selectors without a channel prefix never resolve to `cjcj`.
+- **Tools, components, and targets** — `cjcj` includes `cjcompat` and `cjhead` alongside `cjc`, `cjpm`, and standard SDK tools, publishes `stdx` extension libraries (offline HTML `docs` and `stdx-docs` are not published on `cjcj`), and provides cross-compilation targets such as `android`, `ohos`, `ios`, and `wasm`.
+- **Upstream artifacts** — Unless overridden by an internal `dist_server`, `cjcj` release archives download directly from GitHub Releases without domestic mirror URL rewriting.
 
 ## Host platforms
 

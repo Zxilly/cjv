@@ -52,7 +52,7 @@ Replace `v0.4.1` with the release tag you need. Both scripts also honor the `CJV
 
 ### How `cjv init` selects an initial SDK
 
-By default, `cjv init` queries the upstream manifest for channels that publish builds for your current host platform, and picks the first available channel in the order `lts`, `sts`, and `nightly`. You can override this choice with `--default-toolchain <name>`, or skip installing an SDK altogether with `--default-toolchain none`.
+By default, `cjv init` queries the upstream manifest for channels that publish builds for your current host platform, and picks the first available channel in the order `lts`, `sts`, `nightly`, and `cjcj`. In interactive mode, all available channels for your host (including `cjcj`) appear in the customization menu. You can override this choice with `--default-toolchain <name>`, or skip installing an SDK altogether with `--default-toolchain none`.
 
 If downloading or extracting the initial SDK fails—for example, due to a transient network error—`cjv init` exits with a nonzero status code while keeping the `cjv` binary itself installed. The error output includes a ready-to-run retry command (using the absolute path to `cjv` so it works before you reload your shell) or you can inspect available releases with `cjv toolchain list-remote`.
 
@@ -68,7 +68,7 @@ curl -sSf https://cjv.zxilly.com/install.sh | sh -s -- --mirror
 & ([scriptblock]::Create((irm https://cjv.zxilly.com/install.ps1))) -Mirror
 ```
 
-The mirror build uses GitCode by default for both the Cangjie version manifests and `cjv self update`. If your organization hosts an internal mirror, see [Enterprise and offline deployment](../enterprise/index.md).
+The mirror build uses GitCode by default for both the Cangjie version manifests and `cjv self update` (note that `cjcj` release archives themselves remain hosted on GitHub Releases unless served by an internal `dist_server`). If your organization hosts an internal mirror, see [Enterprise and offline deployment](../enterprise/index.md).
 
 ## Manual installation from release archives
 

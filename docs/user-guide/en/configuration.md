@@ -26,8 +26,8 @@ Most day-to-day settings can be updated through `cjv` subcommands (`cjv default`
 | `auto_install` | `true` (install missing requirements of the selected toolchain) | `cjv set auto-install <true\|false>` |
 | `home` | Data directory; defaults to `~/.cjv` | `cjv set home <path>` |
 | `default_host` | Default host platform; detected automatically | `cjv set default-host <goos-goarch>` |
-| `manifest_url` | Default LTS/STS manifest URL; `nightly` uses its sibling `nightly.json` | Edit `settings.toml` |
-| `dist_server` | Base URL serving both `versions.json` and `nightly.json` | Edit `settings.toml` |
+| `manifest_url` | Default LTS/STS manifest URL; `nightly` and `cjcj` use sibling `nightly.json` and `cjcj.json` | Edit `settings.toml` |
+| `dist_server` | Base URL serving `versions.json`, `nightly.json`, and optional `cjcj.json` | Edit `settings.toml` |
 | `link_mode` | `hardlink` or `copy`; defaults to `hardlink` | Edit `settings.toml` |
 | `overrides` | Per-directory toolchain mapping table | `cjv override set` / `cjv override unset` |
 
