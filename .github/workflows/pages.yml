@@ -106,6 +106,8 @@ jobs:
         run: |
           test -n "$EDGEONE_PROJECT_NAME"
           test -n "$EDGEONE_API_TOKEN"
+      - name: Enable TCP BBR
+        uses: Zxilly/actions-bbr@c3a8ea7012db3c0f4d5fcf6dd257c28f4cba9ead # v1.0.1
       - name: Checkout deployment configuration
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download the shared website artifact
@@ -131,9 +133,19 @@ jobs:
       - name: Build regional homepage edge function
         run: node deployment/build-edge.mjs edgeone "$RUNNER_TEMP/edgeone-site" "$RUNNER_TEMP/edgeone-output/.edgeone"
       - name: Deploy the shared website to Makers
-        run: >-
-          npx --yes edgeone@1.6.44 makers deploy "$RUNNER_TEMP/edgeone-output/.edgeone"
-          --name "$EDGEONE_PROJECT_NAME" --env production --skip-ai-gateway-sync
+        run: |
+          for attempt in 1 2 3 4 5; do
+            rm -rf .edgeone
+            if npx --yes edgeone@1.6.44 makers deploy "$RUNNER_TEMP/edgeone-output/.edgeone" \
+              --name "$EDGEONE_PROJECT_NAME" --env production --skip-ai-gateway-sync; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            echo "EdgeOne deploy attempt ${attempt} failed; retrying in $((attempt * 5))s..." >&2
+            sleep $((attempt * 5))
+          done
       - name: Verify production websites
         run: node deployment/verify-site.mjs --seo https://cjv.zxilly.dev/ https://cjv.zxilly.com/
 
