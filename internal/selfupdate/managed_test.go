@@ -1,22 +1,47 @@
 package selfupdate
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Zxilly/cjv/internal/config"
+	"github.com/Zxilly/cjv/internal/config/configtest"
 	"github.com/Zxilly/cjv/internal/sdktools"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func TestManagedUpdateLockExcludesCleanupAndReplacement(t *testing.T) {
+	configtest.Isolate(t, t.TempDir())
+	first, err := LockManaged(t.Context())
+	require.NoError(t, err)
+	defer first.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	_, err = LockManaged(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, first.Close())
+	next, err := LockManaged(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, next.Close())
+}
+
 func TestManagedExecutablePathUsesManagedBinDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(config.EnvHome, home)
 
-	managed := filepath.Join(home, "bin", sdktools.CjvBinaryName())
-	require.NoError(t, os.MkdirAll(filepath.Dir(managed), 0o755))
+	_, err := ManagedExecutablePath()
+	require.Error(t, err)
+
+	binDir := filepath.Join(home, "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o755))
+	_, err = ManagedExecutablePath()
+	require.Error(t, err)
+
+	managed := filepath.Join(binDir, sdktools.CjvBinaryName())
 	require.NoError(t, os.WriteFile(managed, []byte("stub"), 0o755))
 
 	got, err := ManagedExecutablePath()
@@ -24,50 +49,10 @@ func TestManagedExecutablePathUsesManagedBinDir(t *testing.T) {
 	assert.Equal(t, managed, got)
 }
 
-func TestManagedExecutablePathRequiresManagedBinary(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv(config.EnvHome, home)
-
-	_, err := ManagedExecutablePath()
-	require.Error(t, err)
-}
-
-// Tests for ManagedExecutablePath -- locates the managed cjv binary
-// under CJV_HOME/bin. Self-update and uninstall need this path to
-// know which binary to replace or remove.
-
-func TestManagedExecutablePath_FindsBinary(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CJV_HOME", home)
-
-	binDir := filepath.Join(home, "bin")
-	require.NoError(t, os.MkdirAll(binDir, 0o755))
-
-	binaryName := sdktools.CjvBinaryName()
-	binaryPath := filepath.Join(binDir, binaryName)
-	require.NoError(t, os.WriteFile(binaryPath, []byte("stub"), 0o755))
-
-	path, err := ManagedExecutablePath()
-	require.NoError(t, err)
-	assert.Equal(t, binaryPath, path)
-}
-
-func TestManagedExecutablePath_ErrorWhenMissing(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CJV_HOME", home)
-
-	// bin dir exists but no cjv binary
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o755))
-
-	_, err := ManagedExecutablePath()
-	assert.Error(t, err, "should fail when managed binary doesn't exist")
-}
-
 func TestForceUpdateManagedExecutable(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(config.EnvHome, home)
 
-	// First call: managed binary does not exist yet; should install it
 	got, err := ForceUpdateManagedExecutable()
 	require.NoError(t, err)
 
@@ -78,24 +63,18 @@ func TestForceUpdateManagedExecutable(t *testing.T) {
 	require.NoError(t, err)
 	originalSize := info.Size()
 
-	// Overwrite the managed binary with dummy content
 	require.NoError(t, os.WriteFile(got, []byte("old"), 0o755))
 
-	// Second call: should overwrite the dummy content with the real binary
 	got2, err := ForceUpdateManagedExecutable()
 	require.NoError(t, err)
 	assert.Equal(t, expected, got2)
 
 	info2, err := os.Stat(got2)
 	require.NoError(t, err)
-	assert.Equal(t, originalSize, info2.Size(), "managed binary should be restored to original size")
-	assert.NotEqual(t, int64(3), info2.Size(), "managed binary should not still be the 3-byte dummy")
+	assert.Equal(t, originalSize, info2.Size())
+	assert.NotEqual(t, int64(3), info2.Size())
 }
 
-// The managed path is replaced by renaming a fully copied temporary file over
-// it, so a failed replacement leaves whatever was there untouched and no
-// partial copy behind. A non-empty directory at the managed path makes the
-// rename fail on every platform.
 func TestForceUpdateManagedExecutablePreservesExistingEntryOnReplaceFailure(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(config.EnvHome, home)
@@ -113,7 +92,7 @@ func TestForceUpdateManagedExecutablePreservesExistingEntryOnReplaceFailure(t *t
 
 	entries, err := os.ReadDir(filepath.Dir(managed))
 	require.NoError(t, err)
-	assert.Len(t, entries, 1, "no temporary copy may be left beside the managed path")
+	assert.Len(t, entries, 1)
 }
 
 func TestEnsureManagedExecutableCopiesCurrentBinary(t *testing.T) {
@@ -128,4 +107,49 @@ func TestEnsureManagedExecutableCopiesCurrentBinary(t *testing.T) {
 	gotAgain, err := EnsureManagedExecutable()
 	require.NoError(t, err)
 	assert.Equal(t, got, gotAgain)
+}
+
+func TestCleanupOldBinariesRemovesDotOldAndGcFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(config.EnvHome, home)
+
+	binDir := filepath.Join(home, "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o755))
+	managed := filepath.Join(binDir, sdktools.CjvBinaryName())
+	require.NoError(t, os.WriteFile(managed, []byte("current"), 0o755))
+
+	dotOld := filepath.Join(binDir, "."+sdktools.CjvBinaryName()+".old")
+	gcFile := filepath.Join(binDir, gcTestName(sdktools.CjvBinaryName()))
+	require.NoError(t, os.WriteFile(dotOld, []byte("old"), 0o755))
+	require.NoError(t, os.WriteFile(gcFile, []byte("gc"), 0o755))
+
+	CleanupOldBinaries()
+
+	assert.FileExists(t, managed)
+	assert.NoFileExists(t, dotOld)
+	assert.NoFileExists(t, gcFile)
+}
+
+func TestCleanupOldBinariesRecoversInterruptedSwap(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(config.EnvHome, home)
+	bin := filepath.Join(home, "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o755))
+	managed := filepath.Join(bin, sdktools.CjvBinaryName())
+	old := filepath.Join(bin, "."+sdktools.CjvBinaryName()+".old")
+	staged := filepath.Join(bin, "."+sdktools.CjvBinaryName()+".new")
+	require.NoError(t, os.WriteFile(old, []byte("previous executable"), 0o755))
+	require.NoError(t, os.WriteFile(staged, []byte("unfinished replacement"), 0o755))
+	CleanupOldBinaries()
+	data, err := os.ReadFile(managed)
+	require.NoError(t, err)
+	assert.Equal(t, "previous executable", string(data))
+	assert.NoFileExists(t, old)
+	assert.NoFileExists(t, staged)
+}
+
+func gcTestName(base string) string {
+	ext := filepath.Ext(base)
+	stem := base[:len(base)-len(ext)]
+	return stem + "-gc-deadbeef" + ext
 }

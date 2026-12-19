@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"log/slog"
 	"os"
 	"testing"
 
@@ -24,4 +26,22 @@ func TestIsInitInvocation(t *testing.T) {
 	assert.False(t, isInitInvocation("cjv"))
 	assert.False(t, isInitInvocation("cjv-mirror"))
 	assert.False(t, isInitInvocation("cjc"))
+}
+
+func TestInitLoggingLevels(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	t.Setenv("CJV_LOG", "")
+	initLogging()
+	assert.True(t, slog.Default().Enabled(context.Background(), slog.LevelWarn))
+	assert.False(t, slog.Default().Enabled(context.Background(), slog.LevelInfo))
+
+	t.Setenv("CJV_LOG", "debug")
+	initLogging()
+	assert.True(t, slog.Default().Enabled(context.Background(), slog.LevelDebug))
+
+	t.Setenv("CJV_LOG", "invalid")
+	initLogging()
+	assert.True(t, slog.Default().Enabled(context.Background(), slog.LevelWarn))
 }

@@ -50,7 +50,7 @@ func runUpdate(ctx context.Context, updateURL, currentVersion string, sink progr
 	}); err != nil {
 		return Result{}, fmt.Errorf("update failed: %w", err)
 	}
-	return Result{CurrentVersion: currentVersion, Version: latest, Status: StatusUpdated}, nil
+	return Result{CurrentVersion: currentVersion, Version: latest, Updated: true, Status: StatusUpdated}, nil
 }
 
 func gitCodeReleasesBase(rawURL string) (string, error) {

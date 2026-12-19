@@ -8,14 +8,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
 
 	"github.com/Zxilly/cjv/internal/cjverr"
 	"github.com/Zxilly/cjv/internal/cli"
+	"github.com/Zxilly/cjv/internal/config"
 	"github.com/Zxilly/cjv/internal/dist"
-	"github.com/Zxilly/cjv/internal/logging"
 	"github.com/Zxilly/cjv/internal/proxy"
 	"github.com/Zxilly/cjv/internal/sdktools"
 	"github.com/spf13/cobra"
@@ -33,7 +34,7 @@ func main() {
 }
 
 func run() int {
-	logging.Init()
+	initLogging()
 
 	dist.AppVersion = version
 
@@ -83,4 +84,24 @@ func run() int {
 // Prefix match tolerates browser-renamed duplicates such as "cjv-init(1)" or "cjv-init-2".
 func isInitInvocation(toolName string) bool {
 	return strings.HasPrefix(toolName, "cjv-init") || strings.HasPrefix(toolName, "cjv-setup")
+}
+
+// initLogging configures the global slog logger from CJV_LOG (debug, info, warn, error; default warn).
+func initLogging() {
+	level := parseLogLevel(os.Getenv(config.EnvLog))
+	handler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
+	slog.SetDefault(slog.New(handler))
+}
+
+func parseLogLevel(s string) slog.Level {
+	switch strings.ToLower(s) {
+	case "debug":
+		return slog.LevelDebug
+	case "info":
+		return slog.LevelInfo
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelWarn
+	}
 }

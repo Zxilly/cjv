@@ -21,36 +21,35 @@ type githubRelease struct {
 	} `json:"assets"`
 }
 
-func latestTag(ctx context.Context, updateURL string) (string, error) {
+func fetchGitHubRelease(ctx context.Context, updateURL string) (githubRelease, error) {
 	slug := extractSlug(updateURL)
 	parts := strings.Split(slug, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("invalid GitHub repository %q", slug)
+		return githubRelease{}, fmt.Errorf("invalid GitHub repository %q", slug)
 	}
 	data, err := fetchReleaseFile(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", slug))
 	if err != nil {
-		return "", fmt.Errorf("failed to check for updates: %w", err)
+		return githubRelease{}, fmt.Errorf("failed to check for updates: %w", err)
 	}
 	var release githubRelease
 	if err := json.Unmarshal(data, &release); err != nil {
+		return githubRelease{}, fmt.Errorf("failed to parse latest release: %w", err)
+	}
+	return release, nil
+}
+
+func latestTag(ctx context.Context, updateURL string) (string, error) {
+	release, err := fetchGitHubRelease(ctx, updateURL)
+	if err != nil {
 		return "", err
 	}
 	return release.TagName, nil
 }
 
 func runUpdate(ctx context.Context, updateURL, currentVersion string, sink progress.Sink) (Result, error) {
-	slug := extractSlug(updateURL)
-	parts := strings.Split(slug, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return Result{}, fmt.Errorf("invalid GitHub repository %q", slug)
-	}
-	data, err := fetchReleaseFile(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", slug))
+	release, err := fetchGitHubRelease(ctx, updateURL)
 	if err != nil {
-		return Result{}, fmt.Errorf("failed to check for updates: %w", err)
-	}
-	var release githubRelease
-	if err := json.Unmarshal(data, &release); err != nil {
-		return Result{}, fmt.Errorf("failed to parse latest release: %w", err)
+		return Result{}, err
 	}
 	latest, newer, err := newerReleaseVersion(currentVersion, release.TagName)
 	if err != nil {
@@ -82,7 +81,7 @@ func runUpdate(ctx context.Context, updateURL, currentVersion string, sink progr
 	}); err != nil {
 		return Result{}, fmt.Errorf("update failed: %w", err)
 	}
-	return Result{CurrentVersion: currentVersion, Version: latest, Status: StatusUpdated}, nil
+	return Result{CurrentVersion: currentVersion, Version: latest, Updated: true, Status: StatusUpdated}, nil
 }
 
 // extractSlug extracts an "owner/repo" slug from a full release URL.

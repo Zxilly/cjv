@@ -24,6 +24,14 @@ func TestUpdateGitCodeReturnsFetchError(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestCheckFetchesMetadataWithoutInstallingMirror(t *testing.T) {
+	releaseURL := serveUpdateRelease(t, "v2.0.0", nil, "")
+	result, err := Check(t.Context(), releaseURL, "1.0.0")
+	require.NoError(t, err)
+	assert.Equal(t, StatusAvailable, result.Status)
+	assert.Equal(t, "2.0.0", result.Version)
+}
+
 func updateTestBinaryName() string { return mirrorBinaryName }
 
 func serveUpdateRelease(t *testing.T, tag string, archive []byte, digest string) string {

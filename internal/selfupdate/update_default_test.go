@@ -26,6 +26,24 @@ func TestUpdateReturnsDetectLatestError(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestCheckFetchesMetadataWithoutInstalling(t *testing.T) {
+	releaseURL := serveUpdateRelease(t, "v2.0.0", nil, "")
+	for _, test := range []struct {
+		current string
+		status  Status
+		latest  string
+	}{
+		{"1.0.0", StatusAvailable, "2.0.0"},
+		{"2.0.0", StatusUpToDate, "2.0.0"},
+		{"dev", StatusDevelopment, "dev"},
+	} {
+		result, err := Check(t.Context(), releaseURL, test.current)
+		require.NoError(t, err)
+		require.Equal(t, test.status, result.Status)
+		require.Equal(t, test.latest, result.Version)
+	}
+}
+
 func updateTestBinaryName() string { return "cjv" }
 
 type releaseTransport func(*http.Request) (*http.Response, error)
