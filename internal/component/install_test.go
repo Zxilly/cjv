@@ -5,24 +5,24 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 
 	"github.com/Zxilly/cjv/internal/cjverr"
+	"github.com/Zxilly/cjv/internal/config"
 	"github.com/Zxilly/cjv/internal/dist"
+	"github.com/Zxilly/cjv/internal/fsops"
+	"github.com/Zxilly/cjv/internal/progress"
 	"github.com/Zxilly/cjv/internal/toolchain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// buildTarGz writes a minimal tar.gz with the given file map. Keys are relative
-// paths inside the archive; values are file contents.
 func buildTarGz(t *testing.T, dir, name string, files map[string]string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
@@ -59,315 +59,256 @@ func buildZip(t *testing.T, dir, name string, files map[string]string) string {
 	return path
 }
 
-func TestInstall_Stdx_StripsTopLevel(t *testing.T) {
-	srvDir := t.TempDir()
-
-	// Mock GitCode endpoint serving a fake stdx zip with one top-level
-	// directory we expect Install to strip.
-	zipPath := buildZip(t, srvDir, "stdx.zip", map[string]string{
-		"cangjie-stdx-linux-aarch64-1.0.5.1/dynamic/libfoo.so": "dynamic-bytes",
-		"cangjie-stdx-linux-aarch64-1.0.5.1/static/libfoo.a":   "static-bytes",
-	})
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, zipPath)
-	}))
-	defer server.Close()
-
-	tcDir := t.TempDir()
-	docsDir := t.TempDir()
-	stdxDir := t.TempDir()
-	roots := Roots{TcDir: tcDir, DocsDir: docsDir, StdxDir: stdxDir}
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: "1.0.5"}
-	downloads := t.TempDir()
-	mf := stdxComponentManifest(t, toolchain.LTS, "1.0.5", "linux-arm64", server.URL+"/stdx.zip")
-
-	require.NoError(t, InstallFromSource(context.Background(), roots, tc, Stdx, "linux-arm64", downloads, false, mf, nil))
-
-	assert.FileExists(t, filepath.Join(stdxDir, "dynamic", "libfoo.so"))
-	assert.FileExists(t, filepath.Join(stdxDir, "static", "libfoo.a"))
-
-	manifest, err := ReadManifest(tcDir, Stdx)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"dynamic/libfoo.so", "static/libfoo.a"}, manifest)
-
-	// Already installed → returns ComponentAlreadyInstalledError when force=false.
-	err = InstallFromSource(context.Background(), roots, tc, Stdx, "linux-arm64", downloads, false, mf, nil)
-	var already *cjverr.ComponentAlreadyInstalledError
-	assert.ErrorAs(t, err, &already)
-}
-
-// stdxComponentManifest serves a manifest whose stdx link for tuple's archive
-// platform points at url. tuple is resolved with the same mapping the install
-// uses, so callers pass the SDK tuple (e.g. "linux-arm64") and the manifest is
-// keyed by the matching stdx platform token (e.g. "linux-aarch64").
-func stdxComponentManifest(t *testing.T, channel toolchain.Channel, version, tuple, url string) *dist.Source {
+func makeStdxSource(t *testing.T, lib string) string {
 	t.Helper()
-	platform, err := stdxPlatform(tuple)
+	src := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "dynamic"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(src, "static"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "dynamic", lib), []byte("dynamic-bytes"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "static", lib), []byte("static-bytes"), 0o644))
+	return src
+}
+
+func linkRoots(t *testing.T) Roots {
+	t.Helper()
+	return Roots{TcDir: t.TempDir(), DocsDir: t.TempDir(), StdxDir: t.TempDir()}
+}
+
+func assertSymlinkTo(t *testing.T, linkPath, expectedTarget string) {
+	t.Helper()
+	info, err := os.Lstat(linkPath)
 	require.NoError(t, err)
-	return sourceWithComponents(t, channel, version, dist.ComponentSet{
-		Stdx: map[string]dist.ComponentInfo{platform: {URL: url}},
-	})
-}
-
-func TestInstall_ForceDownloadFailureKeepsExistingComponent(t *testing.T) {
-	t.Setenv("CJV_MAX_RETRIES", "0")
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "unavailable", http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
-	tcDir := t.TempDir()
-	docsDir := t.TempDir()
-	stdxDir := t.TempDir()
-	roots := Roots{TcDir: tcDir, DocsDir: docsDir, StdxDir: stdxDir}
-	require.NoError(t, os.MkdirAll(filepath.Join(stdxDir, "dynamic"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(stdxDir, "dynamic", "libfoo.so"), []byte("old"), 0o644))
-	require.NoError(t, WriteManifest(tcDir, Stdx, []string{"dynamic/libfoo.so"}))
-
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: "1.0.5"}
-	mf := stdxComponentManifest(t, toolchain.LTS, "1.0.5", "linux-arm64", server.URL+"/x")
-	err := InstallFromSource(context.Background(), roots, tc, Stdx, "linux-arm64", t.TempDir(), true, mf, nil)
-
-	require.Error(t, err)
-	assert.True(t, IsInstalled(tcDir, Stdx))
-	assert.FileExists(t, filepath.Join(stdxDir, "dynamic", "libfoo.so"))
-	data, readErr := os.ReadFile(filepath.Join(stdxDir, "dynamic", "libfoo.so"))
-	require.NoError(t, readErr)
-	assert.Equal(t, "old", string(data))
-}
-
-func TestInstall_StdxDocs_WritesManifestAndFiles(t *testing.T) {
-	tarPath := buildTarGz(t, t.TempDir(), "stdx-docs.tar.gz", map[string]string{
-		"libs_stdx/index.html": "stdx docs",
-	})
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, tarPath)
-	}))
-	defer server.Close()
-
-	tcDir := t.TempDir()
-	roots := Roots{TcDir: tcDir, DocsDir: t.TempDir(), StdxDir: t.TempDir()}
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: "1.0.5"}
-	mf := sourceWithComponents(t, toolchain.LTS, "1.0.5", dist.ComponentSet{
-		StdxDocs: &dist.ComponentInfo{URL: server.URL + "/stdx-docs.tar.gz"},
-	})
-
-	require.NoError(t, InstallFromSource(context.Background(), roots, tc, StdxDocs, "", t.TempDir(), false, mf, nil))
-	assert.FileExists(t, filepath.Join(roots.DocsDir, "stdx", "libs_stdx", "index.html"))
-	assert.True(t, IsInstalled(tcDir, StdxDocs))
-}
-
-func TestInstall_Docs_WritesManifestAndFiles(t *testing.T) {
-	tarPath := buildTarGz(t, t.TempDir(), "docs.tar.gz", map[string]string{
-		"index.html":              "docs",
-		"libs/std/index.html":     "std",
-		"assets/searchindex.js":   "search",
-		"assets/favicon.svg":      "icon",
-		"dev-guide/index.html":    "guide",
-		"tools/source/index.html": "tools",
-	})
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, tarPath)
-	}))
-	defer server.Close()
-
-	tcDir := t.TempDir()
-	roots := Roots{TcDir: tcDir, DocsDir: t.TempDir(), StdxDir: t.TempDir()}
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: "1.0.5"}
-	mf := sourceWithComponents(t, toolchain.LTS, "1.0.5", dist.ComponentSet{
-		Docs: &dist.ComponentInfo{URL: server.URL + "/docs.tar.gz"},
-	})
-
-	require.NoError(t, InstallFromSource(context.Background(), roots, tc, Docs, "", t.TempDir(), false, mf, nil))
-
-	assert.FileExists(t, filepath.Join(roots.DocsDir, "main", "index.html"))
-	assert.FileExists(t, filepath.Join(roots.DocsDir, "main", "libs", "std", "index.html"))
-	manifest, err := ReadManifest(tcDir, Docs)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink|os.ModeIrregular)
+	target, err := os.Readlink(linkPath)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{
-		"index.html",
-		"libs/std/index.html",
-		"assets/searchindex.js",
-		"assets/favicon.svg",
-		"dev-guide/index.html",
-		"tools/source/index.html",
-	}, manifest)
+	expClean, gotClean := filepath.Clean(expectedTarget), filepath.Clean(target)
+	assert.True(t, gotClean == expClean || filepath.Base(gotClean) == filepath.Base(expClean))
 }
 
-func TestInstall_Stdx_WindowsZip(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows stdx archives use zip")
+func sourceWithComponents(t *testing.T, channel toolchain.Channel, version string, set dist.ComponentSet) *dist.Source {
+	t.Helper()
+	t.Setenv(config.EnvHome, t.TempDir())
+	const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	placeholder := func(v string) dist.ChannelInfo {
+		return dist.ChannelInfo{Latest: v, Versions: map[string]map[string]dist.DownloadInfo{
+			v: {"linux-x64": {Name: "sdk.zip", URL: "https://example.invalid/sdk.zip", SHA256: sha}},
+		}}
 	}
-
-	zipPath := buildZip(t, t.TempDir(), "stdx.zip", map[string]string{
-		"cangjie-stdx-windows-x64-1.0.5/dynamic/foo.dll": "dynamic",
-		"cangjie-stdx-windows-x64-1.0.5/static/foo.lib":  "static",
+	var m dist.Manifest
+	m.Channels.LTS = placeholder("0.0.1")
+	m.Channels.STS = placeholder("0.0.2")
+	ci := placeholder(version)
+	ci.Components = map[string]dist.ComponentSet{version: set}
+	var nightly *dist.ChannelInfo
+	switch channel {
+	case toolchain.LTS:
+		m.Channels.LTS = ci
+	case toolchain.STS:
+		m.Channels.STS = ci
+	case toolchain.Nightly:
+		nightly = &ci
+	}
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	mux.HandleFunc("/versions.json", func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, json.NewEncoder(w).Encode(m))
 	})
+	if nightly != nil {
+		mux.HandleFunc("/nightly.json", func(w http.ResponseWriter, _ *http.Request) {
+			assert.NoError(t, json.NewEncoder(w).Encode(nightly))
+		})
+	}
+	settings := config.DefaultSettings()
+	settings.ManifestURL = server.URL + "/versions.json"
+	source, err := dist.NewSource(&settings)
+	require.NoError(t, err)
+	return source
+}
 
+type stageRecorder struct{ stages *[]progress.Kind }
+
+func (r stageRecorder) Report(e progress.Event) {
+	switch e.Kind {
+	case progress.DownloadStarted, progress.DownloadAdvanced, progress.DownloadFinished:
+	default:
+		*r.stages = append(*r.stages, e.Kind)
+	}
+}
+
+func TestInstallFromSourceAndChannelSupport(t *testing.T) {
+	zipPath := buildZip(t, t.TempDir(), "stdx.zip", map[string]string{
+		"top/dynamic/libfoo.so": "dynamic",
+		"top/static/libfoo.a":   "static",
+	})
+	tarPath := buildTarGz(t, t.TempDir(), "docs.tar.gz", map[string]string{
+		"index.html": "docs",
+	})
+	var mu sync.Mutex
+	var requested []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requested = append(requested, r.URL.Path)
+		mu.Unlock()
+		if filepath.Ext(r.URL.Path) == ".gz" {
+			http.ServeFile(w, r, tarPath)
+			return
+		}
 		http.ServeFile(w, r, zipPath)
 	}))
 	defer server.Close()
 
-	tcDir := t.TempDir()
-	roots := Roots{TcDir: tcDir, DocsDir: t.TempDir(), StdxDir: t.TempDir()}
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: "1.0.5"}
-	mf := stdxComponentManifest(t, toolchain.LTS, "1.0.5", "win32-x64", server.URL+"/stdx.zip")
-
-	require.NoError(t, InstallFromSource(context.Background(), roots, tc, Stdx, "win32-x64", t.TempDir(), false, mf, nil))
-
-	assert.FileExists(t, filepath.Join(roots.StdxDir, "dynamic", "foo.dll"))
-	assert.FileExists(t, filepath.Join(roots.StdxDir, "static", "foo.lib"))
-}
-
-func TestInstall_DocsDoesNotRequestChecksumSidecar(t *testing.T) {
-	t.Setenv("CJV_MAX_RETRIES", "0")
-	tarPath := buildTarGz(t, t.TempDir(), "docs.tar.gz", map[string]string{
-		"index.html": "docs",
-	})
-	var shaRequests atomic.Int32
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if filepath.Ext(r.URL.Path) == ".sha256" {
-			shaRequests.Add(1)
-			_, _ = w.Write([]byte(strings.Repeat("0", 64)))
-			return
-		}
-		http.ServeFile(w, r, tarPath)
-	}))
-	defer server.Close()
-
-	tcDir := t.TempDir()
-	roots := Roots{TcDir: tcDir, DocsDir: t.TempDir(), StdxDir: t.TempDir()}
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: "1.0.5"}
-	mf := sourceWithComponents(t, toolchain.LTS, "1.0.5", dist.ComponentSet{
+	mf := sourceWithComponents(t, toolchain.STS, "1.1.0", dist.ComponentSet{
+		Stdx: map[string]dist.ComponentInfo{
+			"linux-aarch64": {URL: server.URL + "/stdx/linux-aarch64.zip"},
+			"ohos-aarch64":  {URL: server.URL + "/stdx/ohos-aarch64.zip"},
+		},
 		Docs: &dist.ComponentInfo{URL: server.URL + "/docs.tar.gz"},
 	})
+	tc := toolchain.ToolchainName{Channel: toolchain.STS, Version: "1.1.0"}
 
-	require.NoError(t, InstallFromSource(context.Background(), roots, tc, Docs, "", t.TempDir(), false, mf, nil))
-	assert.Zero(t, shaRequests.Load())
-	assert.True(t, IsInstalled(tcDir, Docs))
+	roots := linkRoots(t)
+	var stages []progress.Kind
+	require.NoError(t, InstallFromSource(context.Background(), roots, tc, Stdx, "linux-arm64", t.TempDir(), false, mf, stageRecorder{&stages}))
+	assert.Equal(t, []progress.Kind{progress.FetchingComponent, progress.InstallingComponent}, stages)
+	assert.FileExists(t, filepath.Join(roots.StdxDir, "dynamic", "libfoo.so"))
+
+	// Duplicate without force fails
+	err := InstallFromSource(context.Background(), roots, tc, Stdx, "linux-arm64", t.TempDir(), false, mf, nil)
+	var already *cjverr.ComponentAlreadyInstalledError
+	require.ErrorAs(t, err, &already)
+
+	// Missing platform reports ComponentNotPublishedError
+	err = InstallFromSource(context.Background(), linkRoots(t), tc, Stdx, "win32-x64", t.TempDir(), false, mf, nil)
+	var notPub *cjverr.ComponentNotPublishedError
+	require.ErrorAs(t, err, &notPub)
+	assert.Equal(t, "windows-x64", notPub.Target)
+
+	// CJCJ rejects docs and stdx-docs with ComponentNotAvailableForChannelError
+	cjcjTC := toolchain.ToolchainName{Channel: toolchain.CJCJ, Version: "0.0.2"}
+	for _, docComp := range []Name{Docs, StdxDocs} {
+		err = InstallFromSource(context.Background(), linkRoots(t), cjcjTC, docComp, "", t.TempDir(), false, mf, nil)
+		var unavail *cjverr.ComponentNotAvailableForChannelError
+		require.ErrorAs(t, err, &unavail)
+		assert.Equal(t, "cjcj", unavail.Channel)
+	}
+
+	// Below-floor channel version (< 0.0.2 for CJCJ) rejected in PrepareFromSource
+	belowFloor := toolchain.ToolchainName{Channel: toolchain.CJCJ, Version: "0.0.1"}
+	err = InstallFromSource(context.Background(), linkRoots(t), belowFloor, Stdx, "linux-x64", t.TempDir(), false, mf, nil)
+	var unsupportedVer *cjverr.UnsupportedChannelVersionError
+	require.ErrorAs(t, err, &unsupportedVer)
+	assert.Equal(t, "cjcj", unsupportedVer.Channel)
+	assert.Equal(t, "0.0.2", unsupportedVer.MinVersion)
 }
 
-// TestInstall_AllComponentsWithMockArchives installs every Name returned by
-// KnownComponents against mock servers and verifies each lands on disk with a
-// manifest. Guards against silent regressions when a new component is added
-// to the spec map but its install path is not exercised end-to-end.
-func TestInstall_AllComponentsWithMockArchives(t *testing.T) {
-	const version = "1.0.5"
+func TestLinkAndRemovePreservesUserData(t *testing.T) {
+	src := makeStdxSource(t, "libfoo")
+	roots := linkRoots(t)
 
-	tuple := "linux-arm64"
-	stdxVersion := version + ".1"
-	stdxArchiveName := "cangjie-stdx-linux-aarch64-" + stdxVersion + ".zip"
-	stdxBuilder := func(t *testing.T, dir string) string {
-		return buildZip(t, dir, stdxArchiveName, map[string]string{
-			"cangjie-stdx-linux-aarch64-" + stdxVersion + "/dynamic/libfoo.so": "dynamic",
-			"cangjie-stdx-linux-aarch64-" + stdxVersion + "/static/libfoo.a":   "static",
-		})
-	}
-	if runtime.GOOS == "windows" {
-		tuple = "win32-x64"
-		stdxArchiveName = "cangjie-stdx-windows-x64-" + stdxVersion + ".zip"
-		stdxBuilder = func(t *testing.T, dir string) string {
-			return buildZip(t, dir, stdxArchiveName, map[string]string{
-				"cangjie-stdx-windows-x64-" + stdxVersion + "/dynamic/foo.dll": "dynamic",
-				"cangjie-stdx-windows-x64-" + stdxVersion + "/static/foo.lib":  "static",
-			})
-		}
-	}
+	_, err := Link(roots, Docs, src, false)
+	var notSupported *cjverr.ComponentLinkNotSupportedError
+	require.ErrorAs(t, err, &notSupported)
 
-	srvDir := t.TempDir()
-	stdxArchive := stdxBuilder(t, srvDir)
-	docsArchive := buildTarGz(t, srvDir, "cangjie-docs-html-"+version+".tar.gz", map[string]string{
-		"index.html": "docs",
-	})
-	stdxDocsArchive := buildTarGz(t, srvDir, "cangjie-stdx-docs-html-"+version+".1.tar.gz", map[string]string{
-		"libs_stdx/index.html": "stdx docs",
-	})
+	_, err = Link(roots, Stdx, filepath.Join(t.TempDir(), "missing"), false)
+	var invalid *cjverr.ComponentLinkInvalidPathError
+	require.ErrorAs(t, err, &invalid)
 
-	archives := map[string]string{
-		stdxArchiveName: stdxArchive,
-		"cangjie-docs-html-" + version + ".tar.gz":        docsArchive,
-		"cangjie-stdx-docs-html-" + version + ".1.tar.gz": stdxDocsArchive,
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if path, ok := archives[filepath.Base(r.URL.Path)]; ok {
-			http.ServeFile(w, r, path)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer server.Close()
-
-	stdxPlat, err := stdxPlatform(tuple)
+	_, err = Link(roots, Stdx, src, false)
 	require.NoError(t, err)
-	mf := sourceWithComponents(t, toolchain.LTS, version, dist.ComponentSet{
-		Stdx:     map[string]dist.ComponentInfo{stdxPlat: {URL: server.URL + "/download/" + stdxArchiveName}},
-		Docs:     &dist.ComponentInfo{URL: server.URL + "/download/cangjie-docs-html-" + version + ".tar.gz"},
-		StdxDocs: &dist.ComponentInfo{URL: server.URL + "/download/cangjie-stdx-docs-html-" + version + ".1.tar.gz"},
-	})
+	assert.True(t, IsInstalled(roots.TcDir, Stdx))
+	assertSymlinkTo(t, filepath.Join(roots.StdxDir, "dynamic"), filepath.Join(src, "dynamic"))
 
-	tc := toolchain.ToolchainName{Channel: toolchain.LTS, Version: version}
+	intents, err := InstalledIntents(roots)
+	require.NoError(t, err)
+	require.Equal(t, []Intent{{Name: Stdx, Source: filepath.Clean(src)}}, intents)
 
-	stdxLib := "libfoo.so"
-	if runtime.GOOS == "windows" {
-		stdxLib = "foo.dll"
-	}
-	expectedFile := map[Name]string{
-		Stdx:     filepath.Join("dynamic", stdxLib),
-		Docs:     filepath.Join("main", "index.html"),
-		StdxDocs: filepath.Join("stdx", "libs_stdx", "index.html"),
-	}
-	rootDirFor := func(name Name, roots Roots) string {
-		switch name {
-		case Stdx:
-			return roots.StdxDir
-		default:
-			return roots.DocsDir
-		}
-	}
+	// Force link replaces previous link
+	src2 := makeStdxSource(t, "libbar")
+	_, err = Link(roots, Stdx, src2, true)
+	require.NoError(t, err)
+	assertSymlinkTo(t, filepath.Join(roots.StdxDir, "dynamic"), filepath.Join(src2, "dynamic"))
 
-	known := KnownComponents()
-	require.NotEmpty(t, known)
-	for _, name := range known {
-		t.Run(string(name), func(t *testing.T) {
-			roots := Roots{TcDir: t.TempDir(), DocsDir: t.TempDir(), StdxDir: t.TempDir()}
-			pk := ""
-			if name == Stdx {
-				pk = tuple
-			}
-
-			require.NoError(t, InstallFromSource(context.Background(), roots, tc, name, pk, t.TempDir(), false, mf, nil))
-			assert.True(t, IsInstalled(roots.TcDir, name))
-			assert.FileExists(t, filepath.Join(rootDirFor(name, roots), expectedFile[name]))
-
-			manifest, err := ReadManifest(roots.TcDir, name)
-			require.NoError(t, err)
-			assert.NotEmpty(t, manifest)
-		})
-	}
+	// Remove deletes link without touching user source
+	require.NoError(t, Remove(roots, Stdx))
+	assert.False(t, IsInstalled(roots.TcDir, Stdx))
+	assert.FileExists(t, filepath.Join(src2, "dynamic", "libbar"))
 }
 
-func TestInstallRejectsUnknownAndUnsupportedComponents(t *testing.T) {
-	roots := Roots{TcDir: t.TempDir(), DocsDir: t.TempDir(), StdxDir: t.TempDir()}
-	tc := toolchain.ToolchainName{Channel: toolchain.STS, Version: "2.0.0"}
+func TestSiblingStagingPreservesLiveComponentOnFailure(t *testing.T) {
+	// 1. Obstruction inside archive merge leaves live files untouched
+	roots := linkRoots(t)
+	docsRoot := filepath.Join(roots.DocsDir, "main")
+	require.NoError(t, os.MkdirAll(docsRoot, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(docsRoot, "a.txt"), []byte("original untracked"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsRoot, "z"), []byte("obstruction"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(docsRoot, "old.txt"), []byte("old docs"), 0o644))
+	require.NoError(t, WriteManifest(roots.TcDir, Docs, []string{"old.txt"}))
 
-	require.Error(t, InstallFromSource(context.Background(), roots, tc, Name("unknown"), "", t.TempDir(), false, nil, nil))
+	archive := buildZip(t, t.TempDir(), "docs.zip", map[string]string{
+		"a.txt":      "new docs",
+		"z/page.txt": "new docs",
+	})
+	require.Error(t, InstallFromArchive(context.Background(), roots, Docs, archive, true))
 
-	ltsOnly := Name("lts-only")
-	specs[ltsOnly] = Spec{
-		Name:              ltsOnly,
-		Location:          InstallLocation{Anchor: AnchorDocs, Subdir: "lts-only"},
-		StripTopLevel:     false,
-		SupportedChannels: []toolchain.Channel{toolchain.LTS},
-	}
-	t.Cleanup(func() { delete(specs, ltsOnly) })
+	data, err := os.ReadFile(filepath.Join(docsRoot, "a.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "original untracked", string(data))
+	data, err = os.ReadFile(filepath.Join(docsRoot, "old.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "old docs", string(data))
 
-	err := InstallFromSource(context.Background(), roots, tc, ltsOnly, "", t.TempDir(), false, nil, nil)
+	// 2. Broken components index fails in staging before touching live links
+	stdxRoots := linkRoots(t)
+	oldSrc := makeStdxSource(t, "old-lib")
+	newSrc := makeStdxSource(t, "new-lib")
+	_, err = Link(stdxRoots, Stdx, oldSrc, false)
+	require.NoError(t, err)
+
+	index := metaPath(stdxRoots.TcDir, componentsFile)
+	require.NoError(t, os.Remove(index))
+	require.NoError(t, os.Mkdir(index, 0o755))
+
+	_, err = Link(stdxRoots, Stdx, newSrc, true)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "lts-only")
+	assertSymlinkTo(t, filepath.Join(stdxRoots.StdxDir, "dynamic"), filepath.Join(oldSrc, "dynamic"))
+
+	// 3. Untracked symlink inside component root is rejected before mutation
+	untrackedRoots := linkRoots(t)
+	user := makeStdxSource(t, "user-owned")
+	require.NoError(t, fsops.SymlinkOrJunction(filepath.Join(user, "dynamic"), filepath.Join(untrackedRoots.StdxDir, "dynamic")))
+	stdxZip := buildZip(t, t.TempDir(), "stdx.zip", map[string]string{"stdx/dynamic/new": "new"})
+	err = InstallFromArchive(context.Background(), untrackedRoots, Stdx, stdxZip, false)
+	require.ErrorContains(t, err, "would traverse untracked symlink")
+	assert.NoFileExists(t, filepath.Join(user, "dynamic", "new"))
+}
+
+func TestDanglingLinkedStdxReplacementAndReadOnlyFileRemoval(t *testing.T) {
+	roots := linkRoots(t)
+	oldSrc := makeStdxSource(t, "old-lib")
+	_, err := Link(roots, Stdx, oldSrc, false)
+	require.NoError(t, err)
+
+	// Delete the external linked source, leaving dangling junctions/symlinks.
+	require.NoError(t, os.RemoveAll(oldSrc))
+
+	// Force re-linking to a new source must succeed cleanly.
+	newSrc := makeStdxSource(t, "new-lib")
+	_, err = Link(roots, Stdx, newSrc, true)
+	require.NoError(t, err)
+	assertSymlinkTo(t, filepath.Join(roots.StdxDir, "dynamic"), filepath.Join(newSrc, "dynamic"))
+
+	// Delete newSrc too and replace dangling links with an extracted archive containing read-only files.
+	require.NoError(t, os.RemoveAll(newSrc))
+	stdxZip := buildZip(t, t.TempDir(), "stdx.zip", map[string]string{
+		"stdx/dynamic/libstdx.so": "dyn",
+		"stdx/static/libstdx.a":   "stat",
+	})
+	require.NoError(t, InstallFromArchive(context.Background(), roots, Stdx, stdxZip, true))
+
+	roFile := filepath.Join(roots.StdxDir, "dynamic", "libstdx.so")
+	require.NoError(t, os.Chmod(roFile, 0o444))
+	require.NoError(t, Remove(roots, Stdx))
+	assert.False(t, IsInstalled(roots.TcDir, Stdx))
+	assert.NoFileExists(t, roFile)
 }

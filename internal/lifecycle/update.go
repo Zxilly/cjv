@@ -3,8 +3,15 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 
+	"github.com/Zxilly/cjv/internal/config"
+	"github.com/Zxilly/cjv/internal/dist"
+	"github.com/Zxilly/cjv/internal/fsops"
 	"github.com/Zxilly/cjv/internal/i18n"
 	sdktarget "github.com/Zxilly/cjv/internal/target"
 	"github.com/Zxilly/cjv/internal/toolchain"
@@ -14,23 +21,14 @@ import (
 type UpdateStatus int
 
 const (
-	// UpdateSkipped marks custom or linked toolchains, which no channel can
-	// replace.
 	UpdateSkipped UpdateStatus = iota
-	// UpdateUpToDate means the installed toolchain already is the channel head.
 	UpdateUpToDate
-	// UpdateApplied means the replacement is installed and the old toolchain
-	// has been retired.
 	UpdateApplied
-	// UpdatePinned marks an explicit version: it is installed when missing and
-	// never replaced by a newer one.
 	UpdatePinned
-	// UpdateFailed carries the error in UpdateOutcome.Err.
 	UpdateFailed
 )
 
-// UpdateOutcome is the result for one installed toolchain. Replacement names
-// the channel head the update resolved; it stays empty when none was resolved.
+// UpdateOutcome is the result for one installed toolchain.
 type UpdateOutcome struct {
 	Name        string
 	Replacement string
@@ -40,21 +38,16 @@ type UpdateOutcome struct {
 
 // UpdateReport aggregates UpdateAll over every installed toolchain.
 type UpdateReport struct {
-	// NoneInstalled is set when there was nothing to update.
 	NoneInstalled bool
 	Outcomes      []UpdateOutcome
 }
 
-// UpdateInstalled brings one installed toolchain to its channel head. A
-// channel name ("lts") updates its tracking identity and cross SDKs, installing
-// a missing channel. Explicit host and target versions are installed when
-// missing and otherwise remain fixed.
+// UpdateInstalled brings one installed toolchain to its channel head.
 func UpdateInstalled(ctx context.Context, name toolchain.ToolchainName, opts Options) (UpdateOutcome, error) {
 	if name.IsCustom() {
 		return UpdateOutcome{}, errors.New(i18n.T("UpdateCustomToolchain", i18n.MsgData{"Name": name.String()}))
 	}
 	if name.Version != "" {
-		// Specific host and target versions remain pinned, installing if missing.
 		if err := Install(ctx, InstallRequest{Toolchain: name.String()}, opts); err != nil {
 			return UpdateOutcome{}, err
 		}
@@ -64,16 +57,11 @@ func UpdateInstalled(ctx context.Context, name toolchain.ToolchainName, opts Opt
 	if err != nil {
 		return UpdateOutcome{}, err
 	}
-	outcome, err := updateTrackingToolchain(ctx, d, name, false, opts)
-	if err != nil {
-		return UpdateOutcome{}, err
-	}
-	return outcome, nil
+	return updateTrackingToolchain(ctx, d, name, false, opts)
 }
 
-// UpdateAll updates recorded tracking identities, retaining explicit and legacy
-// versions and skipping custom/linked SDKs. A failure does not stop the loop: the
-// joined error is returned with the report. Failed downloads remain resumable.
+// UpdateAll updates recorded tracking identities, retaining explicit versions
+// and skipping custom/linked SDKs.
 func UpdateAll(ctx context.Context, opts Options) (_ UpdateReport, updateErr error) {
 	defer func() {
 		if updateErr != nil {
@@ -97,8 +85,6 @@ func UpdateAll(ctx context.Context, opts Options) (_ UpdateReport, updateErr err
 	installed := d.names
 	var report UpdateReport
 	var errs []error
-	// A host owns the publication of its tracking cross SDKs. Do not process
-	// those targets again using the pre-publication distribution snapshot.
 	grouped := groupedTrackingTargets(installed, d.installed, d.HostTuple)
 	for _, identity := range installed {
 		parsed, err := toolchain.ParseToolchainName(identity)
@@ -115,8 +101,7 @@ func UpdateAll(ctx context.Context, opts Options) (_ UpdateReport, updateErr err
 			continue
 		}
 		if parsed.Target != "" {
-			_, err := sdktarget.ParseTuple(parsed.Target)
-			if err != nil {
+			if _, err := sdktarget.ParseTuple(parsed.Target); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -133,10 +118,6 @@ func UpdateAll(ctx context.Context, opts Options) (_ UpdateReport, updateErr err
 	return report, errors.Join(errs...)
 }
 
-// updateTrackingToolchain applies one host/target group against an already-open
-// distribution. Single and bulk updates share resolution, publication and the
-// final installed release; bulk callers retain the outcome alongside any error.
-// requireInstalled preserves bulk updates' refusal to recreate a removed SDK.
 func updateTrackingToolchain(ctx context.Context, d *installationDistribution, identity toolchain.ToolchainName, requireInstalled bool, opts Options) (UpdateOutcome, error) {
 	outcome := UpdateOutcome{Name: identity.String(), Status: UpdateUpToDate}
 	failed := func(err error) (UpdateOutcome, error) {
@@ -182,4 +163,241 @@ func updateTrackingToolchain(ctx context.Context, d *installationDistribution, i
 	}
 	outcome.Replacement = record.Release
 	return outcome, nil
+}
+
+// PlannedMember is the effect of an update on one independently installed SDK.
+type PlannedMember struct {
+	Name       string   `json:"name"`
+	Current    string   `json:"current,omitempty"`
+	Selected   string   `json:"selected,omitempty"`
+	Components []string `json:"components,omitempty"`
+	Removed    bool     `json:"removed,omitempty"`
+}
+
+// UpdatePlan separates the newest published release from the complete release
+// group that can actually be applied.
+type UpdatePlan struct {
+	Name            string          `json:"name"`
+	Current         string          `json:"current,omitempty"`
+	Latest          string          `json:"latest,omitempty"`
+	Selected        string          `json:"selected,omitempty"`
+	Status          string          `json:"status"`
+	UpdateAvailable bool            `json:"update_available"`
+	Blockers        []string        `json:"blockers,omitempty"`
+	Members         []PlannedMember `json:"members,omitempty"`
+	Error           string          `json:"error,omitempty"`
+}
+
+type UpdatePlanReport struct {
+	SchemaVersion int          `json:"schema_version"`
+	Toolchains    []UpdatePlan `json:"toolchains"`
+	NoneInstalled bool         `json:"none_installed,omitempty"`
+}
+
+// PlanUpdate inspects the compatibility selection used by UpdateInstalled
+// without modifying local state.
+func PlanUpdate(ctx context.Context, name toolchain.ToolchainName, opts Options) (UpdatePlan, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = dist.WithCacheReadOnly(ctx)
+	d, err := OpenDistribution(opts)
+	if err != nil {
+		return UpdatePlan{Name: name.String(), Error: err.Error()}, err
+	}
+	return planUpdate(ctx, d, name, opts)
+}
+
+// PlanUpdates lists each installed tracking host with its targets as one group.
+func PlanUpdates(ctx context.Context, inputs []string, opts Options) (UpdatePlanReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = dist.WithCacheReadOnly(ctx)
+	d, err := OpenDistribution(opts)
+	if err != nil {
+		return UpdatePlanReport{}, err
+	}
+	report := UpdatePlanReport{SchemaVersion: 1, Toolchains: []UpdatePlan{}}
+	all := len(inputs) == 0
+	if all {
+		inputs, err = toolchain.ListInstalled()
+		if err != nil {
+			return report, err
+		}
+		report.NoneInstalled = len(inputs) == 0
+	}
+	grouped := make(map[string]bool)
+	if all {
+		records := make(map[string]toolchain.Installation)
+		for _, input := range inputs {
+			name, err := toolchain.ParseToolchainName(input)
+			if err != nil || name.IsCustom() || name.Version != "" || name.Target != "" {
+				continue
+			}
+			member, err := snapshotGroupMember(input)
+			if err == nil && member.installed.record != nil {
+				records[input] = *member.installed.record
+			}
+		}
+		grouped = groupedTrackingTargets(inputs, records, d.HostTuple)
+	}
+	var errs []error
+	for _, input := range inputs {
+		if grouped[input] {
+			continue
+		}
+		name, err := toolchain.ParseToolchainName(input)
+		plan := UpdatePlan{Name: input}
+		if err == nil {
+			plan, err = planUpdate(ctx, d, name, opts)
+		}
+		if err != nil {
+			plan.Status, plan.Error = "error", err.Error()
+			errs = append(errs, fmt.Errorf("%s: %w", input, err))
+		}
+		report.Toolchains = append(report.Toolchains, plan)
+	}
+	return report, errors.Join(errs...)
+}
+
+func planUpdate(ctx context.Context, d *Distribution, name toolchain.ToolchainName, opts Options) (UpdatePlan, error) {
+	plan := UpdatePlan{Name: name.String()}
+	if err := ctx.Err(); err != nil {
+		return plan, err
+	}
+	if name.IsCustom() {
+		plan.Status = "skipped"
+		return plan, nil
+	}
+	if name.Version != "" && !toolchain.IsVersionSelector(name.Version) {
+		if dir, err := toolchain.FindInstalled(name); err == nil {
+			record, err := toolchain.ReadInstallation(dir)
+			if err != nil {
+				return plan, err
+			}
+			plan.Name, plan.Current, plan.Selected, plan.Status = filepath.Base(dir), record.Release, record.Release, "pinned"
+			return plan, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return plan, err
+		}
+	}
+	selector := name
+	if name.Target != "" && name.Version == "" {
+		host, err := targetHostIdentity(name)
+		if err != nil {
+			return plan, err
+		}
+		member, err := snapshotGroupMember(host.String())
+		if err != nil {
+			return plan, err
+		}
+		if member.installed.record != nil {
+			selector, err = selectTargetRelease(selector, host, *member.installed.record)
+			if err != nil {
+				return plan, err
+			}
+		}
+	}
+	resolved, err := d.Resolve(ctx, selector, name.Target)
+	if err != nil {
+		return plan, err
+	}
+	plan.Latest = resolved.Name
+	identity := selectedIdentity(resolved, name.Version == "")
+	plan.Name = identity
+	host, err := snapshotGroupMember(identity)
+	if err != nil {
+		return plan, err
+	}
+	host.release = resolved
+	if host.installed.record != nil {
+		plan.Current = host.installed.record.Release
+	}
+	members := []*groupMember{host}
+	targets, err := trackedGroupTargets(name.Channel, resolved.Tuple, name.Version == "" && name.Target == "")
+	if err != nil {
+		return plan, err
+	}
+	for _, target := range targets {
+		member, err := snapshotGroupMember(target)
+		if err != nil {
+			return plan, err
+		}
+		members = append(members, member)
+	}
+	if err := resolveGroupPlan(ctx, d, name, members, opts, &plan.Blockers); err != nil {
+		if !isUnavailable(err) {
+			return plan, err
+		}
+		if !slices.Contains(plan.Blockers, err.Error()) {
+			plan.Blockers = append(plan.Blockers, err.Error())
+		}
+		plan.Status, plan.Selected = "blocked", plan.Current
+		return plan, nil
+	}
+	plan.Selected = members[0].release.Name
+	for _, member := range members {
+		entry := PlannedMember{
+			Name:     member.identity,
+			Selected: member.release.Name,
+			Removed:  member.drop,
+		}
+		if member.installed.record != nil {
+			entry.Current = member.installed.record.Release
+		}
+		for _, intent := range member.intents {
+			entry.Components = append(entry.Components, string(intent.Name))
+		}
+		plan.Members = append(plan.Members, entry)
+		if member.drop || !member.canReuseSDK() || member.componentsChanged() {
+			plan.UpdateAvailable = true
+		}
+	}
+	plan.Status = "up-to-date"
+	if plan.UpdateAvailable {
+		plan.Status = "update"
+		if plan.Current == "" {
+			plan.Status = "install"
+		}
+	} else if len(plan.Blockers) > 0 {
+		plan.Status = "blocked"
+	}
+	return plan, nil
+}
+
+func purgeDownloadsDirContext(ctx context.Context) (int, error) {
+	dir, err := config.DownloadsDir()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	preparation, err := dist.BeginPreparation(ctx, dir)
+	if err != nil {
+		return 0, err
+	}
+	defer preparation.Close() //nolint:errcheck
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read downloads dir %s: %w", dir, err)
+	}
+	removed := 0
+	var errs []error
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if err := fsops.RemoveAllRetry(path); err != nil {
+			errs = append(errs, fmt.Errorf("remove %s: %w", path, err))
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(errs...)
 }

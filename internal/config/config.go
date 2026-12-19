@@ -1,9 +1,8 @@
 // Package config resolves where cjv keeps its data and which settings apply:
-// the data layout under CJV_HOME (layout.go), the user settings file and the
-// administrator fallback file (settings_file.go, fallback.go), toolchain
-// selection from the environment, directory overrides, and cangjie-sdk.toml
-// project files (override.go, toolchain_file.go), and the manifest location
-// for regular and mirror builds.
+// CJV_HOME resolution and directory layout (config.go), user and fallback
+// settings persistence (settings.go), toolchain selection from environment,
+// directory overrides, and cangjie-sdk.toml files (project.go), and the
+// built-in manifest URL for regular and mirror builds.
 package config
 
 import (
@@ -11,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -19,17 +19,12 @@ import (
 )
 
 // HomeSource indicates which mechanism resolved the active CJV_HOME.
-// The zero value HomeSourceUnknown signals "not yet resolved" so an
-// uninitialized value is never silently mistaken for a real source.
 type HomeSource int
 
 const (
 	HomeSourceUnknown HomeSource = iota
-	// HomeSourceDefault means the path fell back to <user-home>/.cjv.
 	HomeSourceDefault
-	// HomeSourcePersisted means the path came from settings.toml.
 	HomeSourcePersisted
-	// HomeSourceEnv means the CJV_HOME environment variable supplied the path.
 	HomeSourceEnv
 )
 
@@ -46,50 +41,69 @@ func (s HomeSource) String() string {
 	}
 }
 
-// MarshalText emits the symbolic name so JSON consumers see a stable string
-// even if the underlying iota order ever changes.
 func (s HomeSource) MarshalText() ([]byte, error) {
 	return []byte(s.String()), nil
 }
 
 const (
-	EnvHome             = "CJV_HOME"
-	EnvToolchain        = "CJV_TOOLCHAIN"
-	EnvRecursionCount   = "CJV_RECURSION_COUNT"
-	EnvLog              = "CJV_LOG"
-	EnvLang             = "CJV_LANG"
-	EnvMaxRetries       = "CJV_MAX_RETRIES"
-	EnvDownloadTimeout  = "CJV_DOWNLOAD_TIMEOUT"
-	EnvNoPathSetup      = "CJV_NO_PATH_SETUP"
-	EnvDistServer       = "CJV_DIST_SERVER"
-	EnvFallbackSettings = "CJV_FALLBACK_SETTINGS"
-	EnvConfigFile       = "CJV_CONFIG_FILE"
-	EnvAutoInstall      = "CJV_AUTO_INSTALL"
-	// EnvAllowInsecureManifest, when set to "1", permits fetching the toolchain
-	// manifest over plain HTTP from a non-loopback host (trusted internal
-	// mirrors). HTTPS is required by default because the manifest carries both
-	// the download URL and its checksum.
+	EnvHome                  = "CJV_HOME"
+	EnvToolchain             = "CJV_TOOLCHAIN"
+	EnvRecursionCount        = "CJV_RECURSION_COUNT"
+	EnvLog                   = "CJV_LOG"
+	EnvLang                  = "CJV_LANG"
+	EnvMaxRetries            = "CJV_MAX_RETRIES"
+	EnvDownloadTimeout       = "CJV_DOWNLOAD_TIMEOUT"
+	EnvNoPathSetup           = "CJV_NO_PATH_SETUP"
+	EnvDistServer            = "CJV_DIST_SERVER"
+	EnvFallbackSettings      = "CJV_FALLBACK_SETTINGS"
+	EnvConfigFile            = "CJV_CONFIG_FILE"
+	EnvAutoInstall           = "CJV_AUTO_INSTALL"
 	EnvAllowInsecureManifest = "CJV_ALLOW_INSECURE_MANIFEST"
 )
 
-var (
-	userHomeDirOnce sync.Once
-	userHomeDirVal  string
-	errUserHomeDir  error
+const (
+	ToolchainsSubdir = "toolchains"
+	DocsSubdir       = "docs"
+	StdxSubdir       = "stdx"
+	HistorySubdir    = "history"
+	binSubdir        = "bin"
+	downloadsSubdir  = "downloads"
 
-	// userHomeDirOverrideMu guards userHomeDirOverride. The override is used
-	// only by tests (set via IsolateForTest) so they can redirect the user
-	// home dir resolution without touching the OS HOME/USERPROFILE env vars
-	// — touching those leaks into subprocesses (e.g. `go` writing telemetry
-	// to <tmp>/Library/Application Support, racing with t.TempDir cleanup).
-	userHomeDirOverrideMu sync.RWMutex
-	userHomeDirOverride   string
+	// StagingSuffix marks a directory tree being materialized beside its destination.
+	StagingSuffix = ".staging"
+	// BackupSuffix marks a temporary backup held during an atomic directory swap.
+	BackupSuffix = ".old"
 )
 
-// cachedUserHomeDir returns the user's home directory, caching the result.
-// Note: if os.UserHomeDir() fails on the first call, the error is cached
-// permanently for the lifetime of the process. This is acceptable for a
-// short-lived CLI tool.
+var historyIDPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}\.[0-9]{9}Z-[0-9a-f]{12}$`)
+
+// IsHistoryID permits generated snapshot identifiers, never paths or aliases.
+func IsHistoryID(id string) bool { return historyIDPattern.MatchString(id) }
+
+// StagingDir returns the sibling staging directory for dest.
+func StagingDir(dest string) string { return dest + StagingSuffix }
+
+// BackupDir returns the sibling backup directory for dest.
+func BackupDir(dest string) string { return dest + BackupSuffix }
+
+// IsScratchName reports whether a directory name under toolchains/ is
+// installation scratch (.staging or .old) rather than an installed toolchain.
+func IsScratchName(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, StagingSuffix) || strings.HasSuffix(lower, BackupSuffix)
+}
+
+var (
+	userHomeDirOnce       sync.Once
+	userHomeDirVal        string
+	errUserHomeDir        error
+	userHomeDirOverrideMu sync.RWMutex
+	userHomeDirOverride   string
+
+	defaultSettingsFileMu sync.Mutex
+	defaultSettingsFiles  = make(map[string]*SettingsFile)
+)
+
 func cachedUserHomeDir() (string, error) {
 	userHomeDirOverrideMu.RLock()
 	override := userHomeDirOverride
@@ -106,8 +120,6 @@ func cachedUserHomeDir() (string, error) {
 	return userHomeDirVal, errUserHomeDir
 }
 
-// HDC and application shells can expose different homes. Avoid installing in
-// the system root when an OpenHarmony shell has no usable user environment.
 func validateUserHome(home, goos string) error {
 	if goos == "openharmony" && (!filepath.IsAbs(home) || filepath.Dir(filepath.Clean(home)) == filepath.Clean(home)) {
 		return errors.New("OpenHarmony requires an absolute user HOME distinct from the filesystem root; run cjv in the user's terminal environment")
@@ -115,25 +127,16 @@ func validateUserHome(home, goos string) error {
 	return nil
 }
 
-// Home returns the CJV_HOME path. The resolution order is:
-//  1. CJV_HOME environment variable (highest)
-//  2. settings.home persisted in <user-home>/.cjv/settings.toml
-//  3. <user-home>/.cjv (default)
+// Home returns the CJV_HOME path (CJV_HOME env > settings.home > <user-home>/.cjv).
 func Home() (string, error) {
 	path, _, err := ResolveHomeWithSource()
 	return path, err
 }
 
-// ResolveHomeWithSource returns the CJV_HOME path along with the source that
-// produced it. Useful for surfacing provenance (e.g. in `cjv show home`).
+// ResolveHomeWithSource returns the CJV_HOME path and the source that supplied it.
 func ResolveHomeWithSource() (string, HomeSource, error) {
 	if raw := os.Getenv(EnvHome); strings.TrimSpace(raw) != "" {
 		h := strings.TrimSpace(raw)
-		// Require an absolute path. A relative CJV_HOME would be resolved
-		// against the current working directory, so the same installation
-		// would resolve to a different home depending on where cjv is invoked
-		// (toolchains installed from one directory would be invisible from
-		// another). Fail loudly instead of silently creating a stray home.
 		if !filepath.IsAbs(h) {
 			return "", HomeSourceEnv, errors.New(i18n.T("HomeMustBeAbsolute", i18n.MsgData{"Path": h}))
 		}
@@ -141,12 +144,6 @@ func ResolveHomeWithSource() (string, HomeSource, error) {
 	}
 	if raw := loadHomeFromSettings(); strings.TrimSpace(raw) != "" {
 		h := strings.TrimSpace(raw)
-		// A relative persisted/fallback home (e.g. injected via the system
-		// fallback settings file) would be resolved against the cwd, making the
-		// home cwd-dependent. Ignore it and fall through to the default rather
-		// than resolving non-deterministically — same invariant the env-var
-		// branch enforces, but non-fatal here so a stale settings file does not
-		// brick cjv.
 		if filepath.IsAbs(h) {
 			return filepath.Clean(h), HomeSourcePersisted, nil
 		}
@@ -159,9 +156,6 @@ func ResolveHomeWithSource() (string, HomeSource, error) {
 	return filepath.Join(home, ".cjv"), HomeSourceDefault, nil
 }
 
-// loadHomeFromSettings reads settings.home from the persisted settings file.
-// IO and parse errors are logged at warn level and reported as an empty path
-// so the caller can fall back to defaults.
 func loadHomeFromSettings() string {
 	sf, err := DefaultSettingsFile()
 	if err != nil {
@@ -176,10 +170,8 @@ func loadHomeFromSettings() string {
 	return s.Home
 }
 
-// SettingsPath returns the explicitly selected settings file, or the default
-// <user-home>/.cjv/settings.toml. It is independent of CJV_HOME so the data
-// directory can itself be configured in this file. Explicit paths may name
-// a file that does not exist yet and are resolved against the current directory.
+// SettingsPath returns CJV_CONFIG_FILE or <user-home>/.cjv/settings.toml,
+// independently of CJV_HOME.
 func SettingsPath() (string, error) {
 	if path := strings.TrimSpace(os.Getenv(EnvConfigFile)); path != "" {
 		return filepath.Abs(path)
@@ -191,14 +183,7 @@ func SettingsPath() (string, error) {
 	return filepath.Join(h, ".cjv", "settings.toml"), nil
 }
 
-var (
-	defaultSettingsFileMu sync.Mutex
-	defaultSettingsFiles  = make(map[string]*SettingsFile)
-)
-
-// DefaultSettingsFile returns a SettingsFile backed by SettingsPath(),
-// independently of CJV_HOME. Instances are cached per resolved path,
-// and their internal caches avoid redundant disk reads.
+// DefaultSettingsFile returns a cached SettingsFile backed by SettingsPath().
 func DefaultSettingsFile() (*SettingsFile, error) {
 	path, err := SettingsPath()
 	if err != nil {
@@ -214,9 +199,7 @@ func DefaultSettingsFile() (*SettingsFile, error) {
 	return sf, nil
 }
 
-// LoadDefaultSettings opens the user's settings file and loads its current
-// snapshot. Every command and lifecycle operation reads settings through this
-// one call, so the cached file and the returned copy always agree.
+// LoadDefaultSettings opens the user's settings file and loads its current snapshot.
 func LoadDefaultSettings() (*SettingsFile, *Settings, error) {
 	sf, err := DefaultSettingsFile()
 	if err != nil {
@@ -229,28 +212,18 @@ func LoadDefaultSettings() (*SettingsFile, *Settings, error) {
 	return sf, settings, nil
 }
 
-// ResetDefaultSettingsFileCache clears the cached SettingsFile instances.
-// This should only be used in tests to ensure isolation between test cases.
 func ResetDefaultSettingsFileCache() {
 	defaultSettingsFileMu.Lock()
 	defer defaultSettingsFileMu.Unlock()
 	clear(defaultSettingsFiles)
 }
 
-// ResetCachedUserHomeDir resets the cached user home directory so that
-// subsequent calls to cachedUserHomeDir() will re-evaluate os.UserHomeDir().
-// This should only be used in tests to ensure isolation between test cases.
 func ResetCachedUserHomeDir() {
 	userHomeDirOnce = sync.Once{}
 	userHomeDirVal = ""
 	errUserHomeDir = nil
 }
 
-// SetUserHomeDirOverrideForTest installs a value that cachedUserHomeDir will
-// return until the override is cleared (passing "" clears it). Used by tests
-// to redirect SettingsPath() and the default-home branch of Home() without
-// modifying the OS HOME/USERPROFILE env vars — those leak into subprocesses
-// the test launches (e.g. `go` writing telemetry into the test's tmp dir).
 func SetUserHomeDirOverrideForTest(path string) {
 	userHomeDirOverrideMu.Lock()
 	userHomeDirOverride = path
@@ -268,4 +241,68 @@ func EnsureDirs() error {
 		}
 	}
 	return nil
+}
+
+func ToolchainsDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, ToolchainsSubdir), nil
+}
+
+func ToolchainDirFor(tcName string) (string, error) {
+	root, err := ToolchainsDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, tcName), nil
+}
+
+func BinDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, binSubdir), nil
+}
+
+func DownloadsDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, downloadsSubdir), nil
+}
+
+func DocsDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, DocsSubdir), nil
+}
+
+func DocsDirFor(tcName string) (string, error) {
+	root, err := DocsDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, tcName), nil
+}
+
+func StdxDir() (string, error) {
+	h, err := Home()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, StdxSubdir), nil
+}
+
+func StdxDirFor(tcName string) (string, error) {
+	root, err := StdxDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, tcName), nil
 }

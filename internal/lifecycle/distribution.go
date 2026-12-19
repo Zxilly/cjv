@@ -11,12 +11,41 @@ import (
 	"github.com/Zxilly/cjv/internal/toolchain"
 )
 
+// Options carries what an operation needs from its caller. The install
+// implementation is shared by CLI commands and proxy auto-install;
+// presentation stays outside the core module.
+type Options struct {
+	Progress       progress.Sink
+	ConfigurePath  bool
+	AllowMissing   bool
+	AllowDowngrade bool
+
+	dependencies    map[string]toolchain.Installation
+	preserveDefault bool
+	history         *preparedHistory
+}
+
+func (o Options) sink() progress.Sink {
+	return progress.Or(o.Progress)
+}
+
+func (o Options) emit(e progress.Event) {
+	o.sink().Report(e)
+}
+
+// ResolvedToolchain holds the result of toolchain resolution.
+type ResolvedToolchain struct {
+	Name        string
+	URL         string
+	SHA256      string
+	ArchiveName string
+	Tuple       string
+}
+
 // Distribution is what one operation resolves against: the user settings it
 // was opened from, the distribution source those settings select, and the
-// host tuple. `install`, `update`, `check`, `list-remote` and component
-// installs all open it the same way, so they agree on the manifest, the
-// dist_server root and the platform. Source metadata is fetched at most once
-// per Distribution, and the manifest progress note is emitted at most once.
+// host tuple. Source metadata is fetched at most once per Distribution, and
+// the manifest progress note is emitted at most once.
 type Distribution struct {
 	File      *config.SettingsFile
 	Settings  *config.Settings
@@ -27,10 +56,9 @@ type Distribution struct {
 	noteOnce sync.Once
 }
 
-// OpenDistribution loads the user settings and resolves the distribution
-// source and host tuple they select. opts carries the progress sink the
-// operation's manifest note and checksum warning go to. Remote catalog reads
-// neither lock nor recover the local installations.
+// OpenDistribution loads user settings and resolves the distribution source
+// and host tuple they select. Remote catalog reads neither lock nor recover
+// local installations.
 func OpenDistribution(opts Options) (*Distribution, error) {
 	sf, settings, err := config.LoadDefaultSettings()
 	if err != nil {
@@ -44,13 +72,15 @@ func OpenDistribution(opts Options) (*Distribution, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Distribution{File: sf, Settings: settings, Source: source, HostTuple: hostTuple, progress: opts.sink()}, nil
+	return &Distribution{
+		File:      sf,
+		Settings:  settings,
+		Source:    source,
+		HostTuple: hostTuple,
+		progress:  opts.sink(),
+	}, nil
 }
 
-// installationDistribution captures the local state that an installation was
-// resolved against. Publication rechecks these records before replacing roots.
-// Keeping it distinct from Distribution makes recovery and snapshot ownership
-// explicit without burdening remote catalog readers.
 type installationDistribution struct {
 	*Distribution
 	names     []string
@@ -77,7 +107,7 @@ func openInstallationDistribution(ctx context.Context, opts Options) (*installat
 	if err != nil {
 		return nil, err
 	}
-	installed := make(map[string]toolchain.Installation)
+	installed := make(map[string]toolchain.Installation, len(names))
 	for _, name := range names {
 		dir, err := config.ToolchainDirFor(name)
 		if err != nil {
@@ -87,24 +117,27 @@ func openInstallationDistribution(ctx context.Context, opts Options) (*installat
 			installed[name] = record
 		}
 	}
-	return &installationDistribution{Distribution: d, names: names, installed: installed}, nil
+	return &installationDistribution{
+		Distribution: d,
+		names:        names,
+		installed:    installed,
+	}, nil
 }
 
 // TargetTuple composes the host tuple with a cross-compile environment such
-// as "ohos". An empty environment yields the host tuple; a full tuple passed
-// as environment is rejected.
+// as "ohos". An empty environment yields the host tuple.
 func (d *Distribution) TargetTuple(environment string) (string, error) {
 	return sdktarget.CurrentTargetTuple(d.Settings.DefaultHost, environment)
 }
 
-// note emits the operation-scoped manifest progress message once.
 func (d *Distribution) note() {
-	d.noteOnce.Do(func() { d.progress.Report(progress.Event{Kind: progress.FetchingManifest}) })
+	d.noteOnce.Do(func() {
+		d.progress.Report(progress.Event{Kind: progress.FetchingManifest})
+	})
 }
 
-// Resolve turns a channel, version or channel-version request into the
-// concrete release the source publishes for tuple. An empty tuple means the
-// host; a target tuple yields a target variant name.
+// Resolve turns a channel, version, or channel-version request into the
+// concrete release the source publishes for tuple.
 func (d *Distribution) Resolve(ctx context.Context, name toolchain.ToolchainName, tuple string) (ResolvedToolchain, error) {
 	if tuple == "" {
 		tuple = d.HostTuple
@@ -134,7 +167,7 @@ func (d *Distribution) Resolve(ctx context.Context, name toolchain.ToolchainName
 	if err != nil {
 		return ResolvedToolchain{}, err
 	}
-	if release.Channel == toolchain.Nightly && release.Download.SHA256 == "" {
+	if spec, ok := release.Channel.Spec(); ok && spec.AllowEmptySHA256 && release.Download.SHA256 == "" {
 		d.progress.Report(progress.Event{Kind: progress.NightlyNoChecksum})
 	}
 	return ResolvedToolchain{

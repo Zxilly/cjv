@@ -9,115 +9,146 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestHomeDefault(t *testing.T) {
-	t.Setenv(EnvHome, "")
-	home, err := Home()
-	require.NoError(t, err)
-	userHome, _ := os.UserHomeDir()
-	assert.Equal(t, filepath.Join(userHome, ".cjv"), home)
+func TestMain(m *testing.M) {
+	ResetDefaultSettingsFileCache()
+	os.Exit(m.Run())
 }
 
-func TestHomeEnvOverride(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv(EnvHome, dir)
-	home, err := Home()
-	require.NoError(t, err)
-	expected, _ := filepath.Abs(dir)
-	assert.Equal(t, expected, home)
+func isolateForTest(t *testing.T, tmpDir string) {
+	t.Helper()
+	t.Setenv(EnvHome, tmpDir)
+	t.Setenv(EnvConfigFile, "")
+	t.Setenv(EnvAutoInstall, "")
+	SetUserHomeDirOverrideForTest(tmpDir)
+	ResetDefaultSettingsFileCache()
+	t.Cleanup(func() {
+		SetUserHomeDirOverrideForTest("")
+		ResetDefaultSettingsFileCache()
+	})
 }
 
-func TestEnsureDirs(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv(EnvHome, tmp)
-	require.NoError(t, EnsureDirs())
-	assert.DirExists(t, filepath.Join(tmp, "toolchains"))
-	assert.DirExists(t, filepath.Join(tmp, "bin"))
-	assert.DirExists(t, filepath.Join(tmp, "downloads"))
+func TestHomeResolution(t *testing.T) {
+	t.Run("default user home", func(t *testing.T) {
+		tmp := t.TempDir()
+		isolateForTest(t, tmp)
+		t.Setenv(EnvHome, "")
+		got, src, err := ResolveHomeWithSource()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmp, ".cjv"), got)
+		assert.Equal(t, HomeSourceDefault, src)
+		assert.Equal(t, "default", src.String())
+	})
+
+	t.Run("persisted home wins over default", func(t *testing.T) {
+		tmp := t.TempDir()
+		isolateForTest(t, tmp)
+		t.Setenv(EnvHome, "")
+		persisted := filepath.Join(tmp, "persisted-home")
+		s := DefaultSettings()
+		s.Home = persisted
+		require.NoError(t, SaveSettings(&s, filepath.Join(tmp, ".cjv", "settings.toml")))
+		ResetDefaultSettingsFileCache()
+
+		got, src, err := ResolveHomeWithSource()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Clean(persisted), got)
+		assert.Equal(t, HomeSourcePersisted, src)
+		assert.Equal(t, "persisted", src.String())
+	})
+
+	t.Run("env wins over persisted", func(t *testing.T) {
+		tmp := t.TempDir()
+		isolateForTest(t, tmp)
+		persisted := filepath.Join(tmp, "persisted-home")
+		s := DefaultSettings()
+		s.Home = persisted
+		require.NoError(t, SaveSettings(&s, filepath.Join(tmp, ".cjv", "settings.toml")))
+		ResetDefaultSettingsFileCache()
+
+		got, src, err := ResolveHomeWithSource()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Clean(tmp), got)
+		assert.Equal(t, HomeSourceEnv, src)
+		assert.Equal(t, "env", src.String())
+	})
+
+	t.Run("rejects relative CJV_HOME and ignores whitespace", func(t *testing.T) {
+		t.Setenv(EnvHome, "relative/cjv")
+		_, err := Home()
+		require.Error(t, err)
+
+		tmp := t.TempDir()
+		isolateForTest(t, tmp)
+		t.Setenv(EnvHome, "   ")
+		home, err := Home()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmp, ".cjv"), home)
+	})
+
+	t.Run("SettingsPath ignores CJV_HOME and honors CJV_CONFIG_FILE", func(t *testing.T) {
+		tmp := t.TempDir()
+		isolateForTest(t, tmp)
+		t.Setenv(EnvHome, t.TempDir())
+		got, err := SettingsPath()
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmp, ".cjv", "settings.toml"), got)
+
+		explicit := filepath.Join(t.TempDir(), "ci", "settings.toml")
+		t.Setenv(EnvConfigFile, explicit)
+		got, err = SettingsPath()
+		require.NoError(t, err)
+		assert.Equal(t, explicit, got)
+	})
 }
-func TestHome_WithCJVHome(t *testing.T) {
-	// Use a platform-appropriate absolute path (a forward-slash path like
-	// "/custom/cjv" is volume-relative, not absolute, on Windows).
-	custom := filepath.Join(t.TempDir(), "custom-cjv")
-	t.Setenv("CJV_HOME", custom)
 
-	home, err := Home()
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Clean(custom), home)
-}
-
-func TestHome_RejectsRelativeCJVHome(t *testing.T) {
-	// A relative CJV_HOME would resolve against the current working directory,
-	// so the same install would resolve to different homes depending on where
-	// cjv runs. It must be rejected rather than silently made cwd-relative.
-	t.Setenv("CJV_HOME", "relative/cjv")
-
-	_, err := Home()
-	require.Error(t, err)
-}
-
-func TestHome_BlankCJVHomeFallsThrough(t *testing.T) {
-	// A whitespace-only CJV_HOME is treated as unset, falling through to the
-	// default user-home resolution rather than resolving to "<cwd>/ ".
-	t.Setenv("CJV_HOME", "   ")
-
-	home, err := Home()
-	require.NoError(t, err)
-	assert.Contains(t, home, ".cjv")
-}
-
-func TestHome_FallbackToUserHome(t *testing.T) {
-	t.Setenv("CJV_HOME", "")
-
-	home, err := Home()
-	require.NoError(t, err)
-	assert.NotEmpty(t, home)
-	assert.Contains(t, home, ".cjv")
-}
-func TestPathFunctions_ConstructCorrectPaths(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CJV_HOME", home)
-
-	// SettingsPath() is intentionally decoupled from CJV_HOME — it always
-	// lives under the OS user home so that the home path itself can be
-	// persisted as a setting. Tests for that live in home_resolve_test.go.
-	tests := []struct {
-		name   string
-		fn     func() (string, error)
-		suffix string
-	}{
-		{"ToolchainsDir", ToolchainsDir, "toolchains"},
-		{"BinDir", BinDir, "bin"},
-		{"DownloadsDir", DownloadsDir, "downloads"},
-		{"DocsDir", DocsDir, "docs"},
-		{"StdxDir", StdxDir, "stdx"},
+func TestOpenHarmonyUserHomeValidation(t *testing.T) {
+	for _, home := range []string{"", ".", "/", "relative"} {
+		assert.Error(t, validateUserHome(home, "openharmony"), home)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.fn()
-			require.NoError(t, err)
-			assert.Equal(t, filepath.Join(home, tt.suffix), got)
-		})
+	require.NoError(t, validateUserHome(t.TempDir(), "openharmony"))
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		require.NoError(t, validateUserHome("/", goos))
 	}
 }
 
-func TestPerToolchainPathFunctions(t *testing.T) {
+func TestLayoutPathsAndEnsureDirs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv(EnvHome, home)
+	require.NoError(t, EnsureDirs())
+	assert.DirExists(t, filepath.Join(home, "toolchains"))
+	assert.DirExists(t, filepath.Join(home, "bin"))
+	assert.DirExists(t, filepath.Join(home, "downloads"))
 
-	docs, err := DocsDirFor("lts-1.0.5")
+	tcDir, err := ToolchainDirFor("lts-1.0.5")
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(home, "docs", "lts-1.0.5"), docs)
+	assert.Equal(t, filepath.Join(home, "toolchains", "lts-1.0.5"), tcDir)
 
-	stdx, err := StdxDirFor("lts-1.0.5")
+	docsDir, err := DocsDirFor("lts-1.0.5")
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(home, "stdx", "lts-1.0.5"), stdx)
+	assert.Equal(t, filepath.Join(home, "docs", "lts-1.0.5"), docsDir)
+
+	stdxDir, err := StdxDirFor("lts-1.0.5")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, "stdx", "lts-1.0.5"), stdxDir)
+
+	binDir, err := BinDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, "bin"), binDir)
+
+	dlDir, err := DownloadsDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, "downloads"), dlDir)
+
+	assert.True(t, IsScratchName("lts.staging"))
+	assert.True(t, IsScratchName("lts.old"))
+	assert.True(t, IsScratchName("LTS.STAGING"))
+	assert.True(t, IsScratchName("LTS.Old"))
+	assert.False(t, IsScratchName("lts"))
+	assert.True(t, IsHistoryID("20261026T000000.000000000Z-aabbccddeeff"))
+	assert.False(t, IsHistoryID("../escape"))
 }
 
-func TestDefaultSettingsFileCachesByResolvedPath(t *testing.T) {
-	// SettingsPath() is now driven by the OS user home, so switch HOME (or
-	// USERPROFILE on Windows) to vary the resolved path and confirm the
-	// cache keys per resolved path rather than returning a stale instance.
+func TestDefaultSettingsFileCacheAndHomeReset(t *testing.T) {
 	home1 := t.TempDir()
 	home2 := t.TempDir()
 
@@ -133,36 +164,9 @@ func TestDefaultSettingsFileCachesByResolvedPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotSame(t, sf1, sf2)
 	assert.Equal(t, filepath.Join(home2, ".cjv", "settings.toml"), sf2.Path())
-}
 
-func TestResetCachedUserHomeDir(t *testing.T) {
 	ResetCachedUserHomeDir()
-	home, err := cachedUserHomeDir()
+	h, err := cachedUserHomeDir()
 	require.NoError(t, err)
-	assert.NotEmpty(t, home)
-	ResetCachedUserHomeDir()
-}
-
-func TestLoadSettings_DefaultsWhenMissing(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CJV_HOME", home)
-
-	path := filepath.Join(home, "settings.toml")
-	settings, err := LoadSettings(path)
-	require.NoError(t, err)
-	assert.NotNil(t, settings)
-}
-
-func TestLoadSettings_LoadsExistingFile(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("CJV_HOME", home)
-
-	// Write a settings file with a specific default
-	s := DefaultSettings()
-	s.DefaultToolchain = "lts-1.0.5"
-	require.NoError(t, SaveSettings(&s, filepath.Join(home, "settings.toml")))
-
-	settings, err := LoadSettings(filepath.Join(home, "settings.toml"))
-	require.NoError(t, err)
-	assert.Equal(t, "lts-1.0.5", settings.DefaultToolchain)
+	assert.NotEmpty(t, h)
 }

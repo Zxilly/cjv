@@ -7,118 +7,38 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Zxilly/cjv/internal/cjverr"
 	"github.com/Zxilly/cjv/internal/component"
 	"github.com/Zxilly/cjv/internal/config"
-	"github.com/Zxilly/cjv/internal/fstx"
+	"github.com/Zxilly/cjv/internal/fsops"
 	"github.com/Zxilly/cjv/internal/toolchain"
 )
 
-// preserveComponentMetadata keeps the ownership records for external component
-// roots when replacing an SDK under the same name. Archives cannot take over
-// existing component records: those records describe the files already on disk.
-func preserveComponentMetadata(stagingDir, installedDir string) error {
-	names, err := component.ListInstalled(installedDir)
-	if err != nil {
-		return err
-	}
-	for _, name := range names {
-		paths, err := component.ReadManifest(installedDir, name)
-		if err != nil {
-			return err
-		}
-		if err := component.WriteManifest(stagingDir, name, paths); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// RemoveToolchain retires an owned SDK and its component roots transactionally.
-// On Unix, a linked SDK without component roots is unlinked directly after
-// clearing its settings references; its user-owned target is never removed.
-func RemoveToolchain(name string) error {
-	if err := PrepareToolchainRemoval(name); err != nil {
-		return err
-	}
-	parsed, err := toolchain.ParseToolchainName(name)
-	if err != nil {
-		return err
-	}
-	lock, err := toolchain.LockHome(context.Background())
-	if err != nil {
-		return err
-	}
-	defer lock.Close() //nolint:errcheck
-	if err := lock.Recover(); err != nil {
-		return err
-	}
-	dir, err := removalDir(parsed)
-	if err != nil {
-		return err
-	}
-	name = filepath.Base(dir)
-	names := []string{name}
-	if !parsed.IsCustom() && parsed.Target == "" {
-		host, err := toolchain.ReadHostTargets(dir)
-		if err != nil {
-			return err
-		}
-		variants, err := host.OwnedTargets()
-		if err != nil {
-			return err
-		}
-		names = append(names, variants...)
-	}
-	return removeInstallationsLocked(names)
-}
-
-func removeInstallationsLocked(names []string) error {
-	roots := make([]component.Roots, 0, len(names))
-	for _, name := range names {
-		member, err := component.RootsFor(name)
-		if err != nil {
-			return err
-		}
-		if _, err := os.Lstat(member.TcDir); err != nil {
-			return err
-		}
-		roots = append(roots, member)
-	}
-	sf, _, err := config.LoadDefaultSettings()
-	if err != nil {
-		return err
-	}
-	if len(roots) == 1 {
-		info, err := os.Lstat(roots[0].TcDir)
-		if err != nil {
-			return err
-		}
-		if unlink := linkedToolchainRemover(info); unlink != nil {
-			return unlinkToolchainLocked(roots[0], sf, nil, config.SettingsUpdate{}, unlink)
-		}
-	}
-	return retireGroupLocked(names, roots, sf)
-}
-
 // PrepareToolchainRemoval recovers interrupted changes before checking whether
-// a toolchain exists. CLI callers use this before prompting, so the source is
-// present and inspectable when the user confirms removal. RemoveToolchain also
-// repeats it to protect direct callers and revalidate after confirmation.
+// a toolchain exists.
 func PrepareToolchainRemoval(name string) error {
-	if _, err := toolchain.ParseToolchainName(name); err != nil {
+	return PrepareToolchainRemovalContext(context.Background(), name)
+}
+
+// PrepareToolchainRemovalContext recovers interrupted changes while honoring ctx
+// before checking whether a toolchain exists.
+func PrepareToolchainRemovalContext(ctx context.Context, name string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, _, err := resolveRemovalTarget(name, false); err != nil {
 		return err
 	}
-	if err := toolchain.RecoverHome(); err != nil {
+	if err := toolchain.RecoverHomeContext(ctx); err != nil {
 		return err
 	}
-	parsed, err := toolchain.ParseToolchainName(name)
+	_, dir, err := resolveRemovalTarget(name, true)
 	if err != nil {
-		return err
-	}
-	dir, err := removalDir(parsed)
-	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &cjverr.ToolchainNotInstalledError{Name: name}
+		}
 		return err
 	}
 	roots, err := component.RootsFor(filepath.Base(dir))
@@ -134,55 +54,199 @@ func PrepareToolchainRemoval(name string) error {
 	return nil
 }
 
-func removalDir(name toolchain.ToolchainName) (string, error) {
-	// Lstat below must still permit unlinking a broken custom SDK link.
-	if name.IsCustom() || name.Channel != toolchain.UnknownChannel && name.Version != "" && name.Host == "" && !toolchain.IsVersionSelector(name.Version) {
-		return config.ToolchainDirFor(name.String())
-	}
-	return toolchain.FindInstalled(name)
+// RemoveToolchain retires an owned SDK and its component roots atomically, or
+// unlinks a symlink/junction custom SDK without touching its user-owned target,
+// then clears or repoints settings references.
+func RemoveToolchain(name string) error {
+	return RemoveToolchainContext(context.Background(), name)
 }
 
-// retireGroupLocked requires the home lock to stay held through settings publication
-// and transaction cleanup.
-func retireGroupLocked(names []string, roots []component.Roots, sf *config.SettingsFile) (retErr error) {
+// RemoveToolchainContext retires an owned or linked SDK atomically while
+// honoring ctx when acquiring home and settings file locks.
+func RemoveToolchainContext(ctx context.Context, name string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := PrepareToolchainRemovalContext(ctx, name); err != nil {
+		return err
+	}
+	lock, err := toolchain.LockHome(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close() //nolint:errcheck
+	if err := lock.Recover(); err != nil {
+		return err
+	}
+	parsed, dir, err := resolveRemovalTarget(name, true)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &cjverr.ToolchainNotInstalledError{Name: name}
+		}
+		return err
+	}
+	identity := filepath.Base(dir)
+	names := []string{identity}
+	if !parsed.IsCustom() && parsed.Target == "" {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !fsops.IsLink(info) {
+			if host, err := toolchain.ReadHostTargets(dir); err == nil {
+				variants, err := host.OwnedTargets()
+				if err != nil {
+					return err
+				}
+				names = append(names, variants...)
+			} else if _, statErr := os.Lstat(filepath.Join(dir, ".cjv", "toolchain.toml")); statErr == nil || !errors.Is(statErr, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return removeInstallationsLocked(ctx, names)
+}
+
+// resolveRemovalTarget parses name, falling back to an existing single-segment
+// directory/link under <CJV_HOME>/toolchains/ when ParseToolchainName returns
+// UnsupportedChannelVersionError (e.g. a legacy pre-v0.6.0 custom "cjcj-local").
+func resolveRemovalTarget(name string, lookup bool) (toolchain.ToolchainName, string, error) {
+	parsed, parseErr := toolchain.ParseToolchainName(name)
+	if parseErr != nil {
+		var unsupported *cjverr.UnsupportedChannelVersionError
+		if !errors.As(parseErr, &unsupported) {
+			return toolchain.ToolchainName{}, "", parseErr
+		}
+		sanitized := strings.TrimRight(strings.TrimSpace(name), "/\\")
+		if !isSafeLegacyEntryName(sanitized) {
+			return toolchain.ToolchainName{}, "", parseErr
+		}
+		if !lookup {
+			return toolchain.ToolchainName{Custom: sanitized}, "", nil
+		}
+		dir, actualName, ok, err := findLegacyToolchainEntry(sanitized)
+		if err != nil {
+			return toolchain.ToolchainName{}, "", err
+		}
+		if !ok {
+			return toolchain.ToolchainName{}, "", parseErr
+		}
+		return toolchain.ToolchainName{Custom: actualName}, dir, nil
+	}
+	if !lookup {
+		return parsed, "", nil
+	}
+	dir, err := removalDir(parsed)
+	return parsed, dir, err
+}
+
+func isSafeLegacyEntryName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, "+") || strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	if !filepath.IsLocal(name) {
+		return false
+	}
+	trimmedScratch := strings.TrimRight(strings.ToLower(name), ". ")
+	return !config.IsScratchName(trimmedScratch) && !strings.HasPrefix(trimmedScratch, ".fstx-")
+}
+
+func findLegacyToolchainEntry(candidate string) (dir, actualName string, found bool, err error) {
+	tcRoot, err := config.ToolchainsDir()
+	if err != nil {
+		return "", "", false, err
+	}
+	direct := filepath.Join(tcRoot, candidate)
+	if _, lerr := os.Lstat(direct); lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) {
+			return "", "", false, nil
+		}
+		return "", "", false, lerr
+	}
+	entries, rerr := os.ReadDir(tcRoot)
+	if rerr != nil {
+		return direct, candidate, true, nil
+	}
+	for _, e := range entries {
+		if e.Name() == candidate && !config.IsScratchName(e.Name()) {
+			return filepath.Join(tcRoot, e.Name()), e.Name(), true, nil
+		}
+	}
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), candidate) && !config.IsScratchName(e.Name()) {
+			return filepath.Join(tcRoot, e.Name()), e.Name(), true, nil
+		}
+	}
+	return direct, candidate, true, nil
+}
+
+func removalDir(name toolchain.ToolchainName) (string, error) {
+	if name.IsCustom() || (name.Channel != toolchain.UnknownChannel && name.Version != "" && name.Host == "" && !toolchain.IsVersionSelector(name.Version)) {
+		return config.ToolchainDirFor(name.String())
+	}
+	dir, err := toolchain.FindInstalled(name)
+	if errors.Is(err, os.ErrNotExist) && name.Channel != toolchain.UnknownChannel && !toolchain.IsVersionSelector(name.Version) {
+		if direct, dErr := config.ToolchainDirFor(name.String()); dErr == nil {
+			if _, lErr := os.Lstat(direct); lErr == nil {
+				return direct, nil
+			}
+		}
+	}
+	return dir, err
+}
+
+func removeInstallationsLocked(ctx context.Context, names []string) error {
 	home, err := config.Home()
 	if err != nil {
 		return err
 	}
-	tx, err := fstx.NewToolchainGroupTransaction(home, names)
-	if err != nil {
+	if err := checkManagedParents(home); err != nil {
 		return err
 	}
-	committed := false
-	var undo func() error
-	defer func() {
-		if committed {
-			return
+	roots := make([]component.Roots, 0, len(names))
+	for _, name := range names {
+		member, err := component.RootsFor(name)
+		if err != nil {
+			return err
 		}
-		if err := tx.Rollback(); err != nil {
-			// The old content may still be in its journal. Never repoint
-			// settings to it until recovery has put every root back.
-			retErr = errors.Join(retErr, err)
-			return
+		if _, err := os.Lstat(member.TcDir); err != nil {
+			return err
 		}
-		if undo != nil {
-			if err := undo(); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("restore toolchain settings: %w", err))
-			}
-		}
-	}()
-	// Clear or repoint references before moving content into the journal. An
-	// interrupted removal can then restore content without dangling references.
+		roots = append(roots, member)
+	}
 	installed, err := toolchain.ListInstalled()
 	if err != nil {
 		return err
 	}
-	_, undo, err = sf.MutateWithUndo(func(settings *config.Settings) (config.SettingsUpdate, error) {
-		return referencesAfterRemovalsFromInstalled(settings, names, installed), nil
-	})
+	sf, err := config.DefaultSettingsFile()
 	if err != nil {
 		return err
 	}
+	publishSettings := func() error {
+		_, err := sf.MutateContext(ctx, func(settings *config.Settings) (config.SettingsUpdate, error) {
+			return referencesAfterRemovalsFromInstalled(settings, names, installed), nil
+		})
+		return err
+	}
+
+	if len(roots) == 1 {
+		info, err := os.Lstat(roots[0].TcDir)
+		if err != nil {
+			return err
+		}
+		if fsops.IsLink(info) {
+			for _, side := range []string{roots[0].DocsDir, roots[0].StdxDir} {
+				if _, err := os.Lstat(side); err == nil {
+					return fmt.Errorf("cannot unlink SDK %s while component root %s exists", names[0], side)
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			return swapRoots(ctx, []rootChange{{source: "", destination: roots[0].TcDir}}, false, nil, publishSettings)
+		}
+	}
+
+	var changes []rootChange
 	for _, member := range roots {
 		for _, path := range []string{member.DocsDir, member.StdxDir, member.TcDir} {
 			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -190,16 +254,10 @@ func retireGroupLocked(names []string, roots []component.Roots, sf *config.Setti
 			} else if err != nil {
 				return err
 			}
-			if err := tx.RemoveDir(path); err != nil {
-				return err
-			}
+			changes = append(changes, rootChange{source: "", destination: path})
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	committed = true
-	return nil
+	return swapRoots(ctx, changes, false, nil, publishSettings)
 }
 
 func referencesAfterRemovalsFromInstalled(settings *config.Settings, names, installed []string) config.SettingsUpdate {
@@ -233,8 +291,6 @@ func nextDefaultAfterRemovals(names, installed []string) string {
 			info, err := os.Stat(dir)
 			return err == nil && info.IsDir()
 		}
-		// Listing includes damaged roots for diagnostics. They must not become
-		// the replacement default merely because their names sort first.
 		_, err = toolchain.ReadInstallation(dir)
 		return err == nil
 	})

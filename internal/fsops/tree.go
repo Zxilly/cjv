@@ -1,24 +1,21 @@
 package fsops
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
+
+var osSymlink = os.Symlink
 
 // MoveTree merges every entry under srcDir into destDir and returns the
 // relative forward-slash paths of the files and symlinks it placed
-// (directories are not recorded). It stages an already-extracted archive
-// tree without re-reading the archive.
-//
-// Directories merge: they are created 0o755 on the destination side when
-// missing and existing ones are left as they are. Files and symlinks replace
-// whatever is at their destination path, so reinstalls overwrite cleanly;
-// component archives may legitimately replace SDK static assets. Each leaf
-// is renamed (with retry) and, across filesystems, copied instead. Symlinks
-// must be relative and resolve inside srcDir; the check runs before anything
-// at the destination is touched, so a rejected link never deletes an
-// existing entry.
+// (directories are not recorded). Symlinks must be relative and resolve inside
+// srcDir; validation runs before anything at the destination is touched.
 func MoveTree(srcDir, destDir string) ([]string, error) {
 	info, err := os.Lstat(srcDir)
 	if err != nil {
@@ -28,19 +25,17 @@ func MoveTree(srcDir, destDir string) ([]string, error) {
 		return nil, fmt.Errorf("move tree: %s is not a directory", srcDir)
 	}
 	op := &treeOp{root: srcDir, move: true}
+	if err := op.validateDir(srcDir); err != nil {
+		return nil, err
+	}
 	if err := op.placeDir(srcDir, destDir, ""); err != nil {
 		return nil, err
 	}
 	return op.paths, nil
 }
 
-// CopyTree copies src, which may be a file, a symlink or a directory, to dst.
-// It is the backup and restore primitive for component roots, so symlinks
-// are reproduced as links with their original targets rather than validated
-// or followed. Directory modes are preserved (applied after the directory is
-// filled, so a read-only directory still receives its contents); files keep
-// their modes. Existing files and symlinks at a destination path are
-// replaced, existing directories are merged into.
+// CopyTree copies src (file, symlink, or directory) to dst, reproducing
+// symlinks verbatim and preserving directory/file modes.
 func CopyTree(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -49,15 +44,57 @@ func CopyTree(src, dst string) error {
 	return op.place(src, dst, "")
 }
 
-// treeOp is one MoveTree or CopyTree run walking a source tree.
+// RemoveOwnedTree removes a disposable tree beneath root, including read-only
+// directories copied from an SDK, without following intermediate directory
+// links or links inside the tree.
+func RemoveOwnedTree(root *os.Root, name string) error {
+	if !filepath.IsLocal(name) || filepath.Clean(name) == "." {
+		return fmt.Errorf("remove owned tree: invalid relative path %q", name)
+	}
+	clean := filepath.Clean(name)
+	parts := strings.Split(clean, string(filepath.Separator))
+	var prefix string
+	for _, part := range parts[:len(parts)-1] {
+		prefix = filepath.Join(prefix, part)
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || IsLink(info) {
+			return fmt.Errorf("remove owned tree: %s must be a real directory", prefix)
+		}
+	}
+	if _, err := root.Lstat(clean); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return RemoveAllRetry(filepath.Join(root.Name(), clean))
+}
+
 type treeOp struct {
-	// root is the tree whose symlinks must stay inside it; empty means
-	// links are copied verbatim.
-	root string
-	// move renames entries into place instead of copying them.
-	move bool
-	// paths collects the relative slash paths of placed files and symlinks.
+	root  string
+	move  bool
 	paths []string
+}
+
+func (op *treeOp) validateDir(dir string) error {
+	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !IsLinkMode(entry.Type()) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		return op.validateSymlink(path, info)
+	})
 }
 
 func (op *treeOp) place(src, dst, rel string) error {
@@ -65,7 +102,7 @@ func (op *treeOp) place(src, dst, rel string) error {
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
+	if info.IsDir() && !IsLink(info) {
 		return op.placeDir(src, dst, rel)
 	}
 	if err := op.validateSymlink(src, info); err != nil {
@@ -76,10 +113,11 @@ func (op *treeOp) place(src, dst, rel string) error {
 			return fmt.Errorf("failed to overwrite %s: %w", dst, err)
 		}
 	}
-	if err := op.placeLeaf(src, dst, info); err != nil {
+	recordedSubtree, err := op.placeLeaf(src, dst, rel, info)
+	if err != nil {
 		return err
 	}
-	if rel != "" {
+	if !recordedSubtree && rel != "" {
 		op.paths = append(op.paths, filepath.ToSlash(rel))
 	}
 	return nil
@@ -101,8 +139,6 @@ func (op *treeOp) placeDir(src, dst, rel string) error {
 	if op.move {
 		return nil
 	}
-	// A backup reproduces the directory's mode; a merge into an existing
-	// install tree leaves the destination's modes alone.
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -113,46 +149,68 @@ func (op *treeOp) placeDir(src, dst, rel string) error {
 	return nil
 }
 
-// placeLeaf moves or copies one file or symlink whose destination is free.
-func (op *treeOp) placeLeaf(src, dst string, info os.FileInfo) error {
+func (op *treeOp) placeLeaf(src, dst, rel string, info os.FileInfo) (bool, error) {
 	if op.move {
-		if err := RenameRetry(src, dst); err == nil {
-			return nil
+		// On Windows, do not rename a directory junction whose target is relative or
+		// points inside the staging root; materialize or re-create it cleanly.
+		canRename := true
+		if runtime.GOOS == "windows" && IsLink(info) && isSymlinkDir(info) {
+			if target, err := os.Readlink(src); err == nil && (op.root != "" && IsPathUnder(op.root, target)) {
+				canRename = false
+			}
+		}
+		if canRename {
+			if err := RenameRetry(src, dst); err == nil {
+				return false, nil
+			}
 		}
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return placeSymlink(src, dst)
+	if IsLink(info) {
+		return op.placeSymlink(src, dst, rel, info)
 	}
-	return CopyFile(src, dst, info.Mode())
+	return false, CopyFile(src, dst, info.Mode())
 }
 
-// placeSymlink recreates the symlink src at dst with the same target. A link
-// to a directory goes through SymlinkOrJunction so Windows without symlink
-// privileges still gets a usable directory link. When a file link cannot be
-// created (e.g. Windows without Developer Mode) the resolved file is copied
-// instead of aborting the whole operation; a dangling link has nothing to
-// copy, so the original symlink error is returned.
-func placeSymlink(src, dst string) error {
+func (op *treeOp) placeSymlink(src, dst, rel string, info os.FileInfo) (bool, error) {
 	target, err := os.Readlink(src)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if runtime.GOOS != "windows" {
+		return false, osSymlink(target, dst)
 	}
 	resolved, statErr := os.Stat(src)
-	if statErr == nil && resolved.IsDir() {
-		return SymlinkOrJunction(target, dst)
+	isDir := (statErr == nil && resolved.IsDir()) || isSymlinkDir(info)
+	if statErr == nil {
+		if err := osSymlink(target, dst); err == nil {
+			return false, nil
+		}
 	}
-	linkErr := os.Symlink(target, dst)
+	if isDir {
+		if filepath.IsAbs(target) {
+			return false, SymlinkOrJunction(target, dst)
+		}
+		if statErr != nil {
+			return false, statErr
+		}
+		// Copy internal relative directory symlinks instead of creating junctions
+		// that bake temporary .staging absolute paths into NTFS reparse points.
+		sub := &treeOp{root: op.root, move: false}
+		if err := sub.placeDir(filepath.Join(filepath.Dir(src), target), dst, rel); err != nil {
+			return false, err
+		}
+		op.paths = append(op.paths, sub.paths...)
+		return true, nil
+	}
+	linkErr := osSymlink(target, dst)
 	if linkErr == nil || statErr != nil {
-		return linkErr
+		return false, linkErr
 	}
-	return CopyFile(src, dst, resolved.Mode().Perm())
+	return false, CopyFile(src, dst, resolved.Mode().Perm())
 }
 
-// validateSymlink rejects symlinks whose resolved target escapes op.root.
-// Parent-traversing targets are allowed as long as the resolved path stays
-// inside the root. It is a no-op when op.root is empty.
 func (op *treeOp) validateSymlink(src string, info os.FileInfo) error {
-	if op.root == "" || info.Mode()&os.ModeSymlink == 0 {
+	if op.root == "" || !IsLink(info) {
 		return nil
 	}
 	target, err := os.Readlink(src)

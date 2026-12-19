@@ -10,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// crossDeviceDir returns a scratch directory on a different filesystem from
-// t.TempDir(), or skips the test when none is available.
 func crossDeviceDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/dev/shm", "cjv-fsops-*")
@@ -31,5 +29,5 @@ func deviceOf(t *testing.T, path string) uint64 {
 	require.NoError(t, err)
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	require.True(t, ok)
-	return uint64(stat.Dev) //nolint:unconvert // Dev is int32 on some platforms
+	return uint64(stat.Dev) //nolint:unconvert
 }

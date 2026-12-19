@@ -15,8 +15,10 @@ import (
 // with SDK-managed directories.
 const MetaDir = ".cjv/components"
 
-const componentsFile = "components"
-const manifestPrefix = "manifest-"
+const (
+	componentsFile = "components"
+	manifestPrefix = "manifest-"
+)
 
 func metaPath(tcDir string, parts ...string) string {
 	all := append([]string{tcDir, MetaDir}, parts...)
@@ -32,8 +34,7 @@ func IsInstalled(tcDir string, name Name) bool {
 	return err == nil
 }
 
-// ListInstalled silently drops index entries whose manifest is missing so a
-// half-finished install / remove never poisons later commands.
+// ListInstalled silently drops index entries whose manifest is missing.
 func ListInstalled(tcDir string) ([]Name, error) {
 	data, err := os.ReadFile(metaPath(tcDir, componentsFile))
 	if err != nil {
@@ -49,10 +50,7 @@ func ListInstalled(tcDir string) ([]Name, error) {
 			continue
 		}
 		n := Name(line)
-		if _, ok := specs[n]; !ok {
-			continue
-		}
-		if !IsInstalled(tcDir, n) {
+		if _, ok := specs[n]; !ok || !IsInstalled(tcDir, n) {
 			continue
 		}
 		out = append(out, n)
@@ -78,13 +76,12 @@ func ReadManifest(tcDir string, name Name) ([]string, error) {
 	return out, nil
 }
 
-// WriteManifest expects relPaths in forward-slash form, rooted at spec.InstallRoot.
+// WriteManifest writes relPaths in forward-slash form and updates the component index.
 func WriteManifest(tcDir string, name Name, relPaths []string) error {
 	dir := metaPath(tcDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-
 	body := strings.Join(relPaths, "\n")
 	if body != "" {
 		body += "\n"
@@ -153,9 +150,8 @@ func writeComponentsIndex(tcDir string, names []Name) error {
 	return fsops.WriteFileAtomic(filepath.Join(dir, componentsFile), []byte(b.String()), 0o644)
 }
 
-// Remove drops a component's manifest and the files it tracks. Files also
-// claimed by another installed component (mdBook archives ship overlapping
-// static assets) stay on disk.
+// Remove drops a component's manifest and tracked files, keeping files also
+// claimed by another installed component sharing the same install root.
 func Remove(roots Roots, name Name) error {
 	myPaths, err := removalPaths(roots, name)
 	if err != nil {
@@ -167,14 +163,42 @@ func Remove(roots Roots, name Name) error {
 	if err := removePaths(roots, name, myPaths); err != nil {
 		return err
 	}
-	if err := os.Remove(manifestPath(roots.TcDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeFileRetry(manifestPath(roots.TcDir, name)); err != nil {
 		return err
 	}
 	return removeFromComponentsIndex(roots.TcDir, name)
 }
 
-// removePaths applies the validated deletion plan, then prunes empty directories
-// up to the install root. Shared ownership was resolved before any mutation.
+func removeFileRetry(path string) error {
+	return fsops.Retry(func() error {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil && errors.Is(err, os.ErrPermission) {
+			parent := filepath.Dir(path)
+			if pInfo, pErr := os.Lstat(parent); pErr == nil && pInfo.IsDir() && !fsops.IsLink(pInfo) && pInfo.Mode().Perm()&0o700 != 0o700 {
+				_ = os.Chmod(parent, pInfo.Mode()|0o700) //nolint:errcheck
+			}
+			if info, lErr := os.Lstat(path); lErr == nil && !fsops.IsLink(info) {
+				_ = os.Chmod(path, info.Mode()|0o200) //nolint:errcheck
+			}
+			err = os.Remove(path)
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		}
+		return err
+	})
+}
+
+func removeEmptyDirBestEffort(dir string) {
+	if info, err := os.Lstat(dir); err == nil && info.IsDir() && !fsops.IsLink(info) && info.Mode().Perm()&0o700 != 0o700 {
+		_ = os.Chmod(dir, info.Mode()|0o700) //nolint:errcheck
+	}
+	_ = os.Remove(dir) //nolint:errcheck // non-empty dirs stay
+}
+
 func removePaths(roots Roots, name Name, paths []string) error {
 	spec, err := SpecFor(name)
 	if err != nil {
@@ -183,7 +207,7 @@ func removePaths(roots Roots, name Name, paths []string) error {
 	installRoot := spec.InstallRoot(roots)
 	for _, rel := range paths {
 		abs := filepath.Join(installRoot, filepath.FromSlash(rel))
-		if err := os.Remove(abs); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeFileRetry(abs); err != nil {
 			return fmt.Errorf("remove %s: %w", abs, err)
 		}
 	}
@@ -213,16 +237,12 @@ func removePaths(roots Roots, name Name, paths []string) error {
 		return strings.Count(b, string(filepath.Separator)) - strings.Count(a, string(filepath.Separator))
 	})
 	for _, dir := range prune {
-		_ = os.Remove(dir) //nolint:errcheck // best-effort: non-empty dirs stay
+		removeEmptyDirBestEffort(dir)
 	}
-	_ = os.Remove(rootStop) //nolint:errcheck // best-effort
+	removeEmptyDirBestEffort(rootStop)
 	return nil
 }
 
-// otherComponentClaims returns the set of relative paths that belong to
-// installed components other than `excluding` AND share the same install
-// root. Used by Remove to keep shared static assets alive when overlapping
-// components remain.
 func otherComponentClaims(roots Roots, excluding Name) (map[string]bool, error) {
 	claims := make(map[string]bool)
 	excludingSpec, err := SpecFor(excluding)
@@ -254,4 +274,70 @@ func otherComponentClaims(roots Roots, excluding Name) (map[string]bool, error) 
 		}
 	}
 	return claims, nil
+}
+
+// Intent records how an installed component should follow a toolchain upgrade.
+type Intent struct {
+	Name   Name
+	Source string
+}
+
+// InstalledIntents inspects existing installations, detecting linked components.
+func InstalledIntents(roots Roots) ([]Intent, error) {
+	names, err := ListInstalled(roots.TcDir)
+	if err != nil {
+		return nil, err
+	}
+	intents := make([]Intent, 0, len(names))
+	for _, name := range names {
+		spec, err := SpecFor(name)
+		if err != nil {
+			return nil, err
+		}
+		source, err := linkedSource(roots, spec)
+		if err != nil {
+			return nil, err
+		}
+		intents = append(intents, Intent{Name: name, Source: source})
+	}
+	return intents, nil
+}
+
+func linkedSource(roots Roots, spec Spec) (string, error) {
+	if !spec.Linkable {
+		return "", nil
+	}
+	var source string
+	links := 0
+	for _, child := range spec.LinkChildren {
+		path := filepath.Join(spec.InstallRoot(roots), child)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !fsops.IsLink(info) {
+			continue
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		target = filepath.Clean(target)
+		parent := filepath.Dir(target)
+		if filepath.Base(target) != child || (source != "" && source != parent) {
+			return "", fmt.Errorf("component %s has inconsistent linked sources", spec.Name)
+		}
+		source = parent
+		links++
+	}
+	if links != 0 && links != len(spec.LinkChildren) {
+		return "", fmt.Errorf("component %s has an incomplete linked source", spec.Name)
+	}
+	return source, nil
 }

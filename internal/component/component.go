@@ -21,10 +21,11 @@ const (
 	Stdx     Name = "stdx"
 	Docs     Name = "docs"
 	StdxDocs Name = "stdx-docs"
+
+	EnvStdxDynamic = "CANGJIE_STDX_PATH_DYNAMIC"
+	EnvStdxStatic  = "CANGJIE_STDX_PATH_STATIC"
 )
 
-// InstallLocation keeps the layout abstract so binaries can land inside
-// the toolchain tree while pure data like docs stays under <CJV_HOME>/docs/<tc>/.
 type InstallLocation struct {
 	Anchor InstallAnchor
 	Subdir string
@@ -42,16 +43,9 @@ type Spec struct {
 	Location          InstallLocation
 	StripTopLevel     bool
 	SupportedChannels []toolchain.Channel
-	// EnvVars maps an environment variable name to a subdirectory, relative to
-	// the component's install root, that the variable should point at when the
-	// component is installed. Empty for components that contribute no runtime
-	// environment (docs, stdx-docs).
-	EnvVars map[string]string
-	// Linkable reports whether `cjv component link` can point this component at
-	// a local directory. LinkChildren are the subdirectories that get linked
-	// and that must exist in the source.
-	Linkable     bool
-	LinkChildren []string
+	EnvVars           map[string]string
+	Linkable          bool
+	LinkChildren      []string
 }
 
 func (s Spec) SupportsChannel(ch toolchain.Channel) bool {
@@ -63,7 +57,7 @@ var specs = map[Name]Spec{
 		Name:              Stdx,
 		Location:          InstallLocation{Anchor: AnchorStdx, Subdir: ""},
 		StripTopLevel:     true,
-		SupportedChannels: []toolchain.Channel{toolchain.LTS, toolchain.STS, toolchain.Nightly},
+		SupportedChannels: []toolchain.Channel{toolchain.LTS, toolchain.STS, toolchain.Nightly, toolchain.CJCJ},
 		EnvVars: map[string]string{
 			EnvStdxDynamic: "dynamic",
 			EnvStdxStatic:  "static",
@@ -85,10 +79,7 @@ var specs = map[Name]Spec{
 	},
 }
 
-// Roots bundles the install roots a component may write to:
-//   - TcDir   = <toolchains>/<tc>/
-//   - DocsDir = <CJV_HOME>/docs/<tc>/
-//   - StdxDir = <CJV_HOME>/stdx/<tc>/
+// Roots bundles the install roots a component may write to.
 type Roots struct {
 	TcDir   string
 	DocsDir string
@@ -148,11 +139,7 @@ func KnownComponents() []Name {
 	return names
 }
 
-// AvailableComponents lists the components installable for tc on the given
-// tuple. Availability is decided by channel support (and, for stdx, whether the
-// tuple resolves to an stdx archive platform); it does not consult the manifest,
-// so a component shown here may still report ComponentNotPublishedError at
-// install time if the resolved version happens not to publish it.
+// AvailableComponents lists the components installable for tc on the given tuple.
 func AvailableComponents(tc toolchain.ToolchainName, tuple string) []Name {
 	if tc.Version == "" {
 		return nil
@@ -185,8 +172,6 @@ func ParseName(s string) (Name, error) {
 	return n, nil
 }
 
-// NormalizeList splits comma-separated entries (matching `-c a,b -c c`),
-// trims whitespace, and de-duplicates.
 func NormalizeList(values []string) ([]Name, error) {
 	var out []Name
 	seen := make(map[Name]bool)
@@ -207,4 +192,30 @@ func NormalizeList(values []string) ([]Name, error) {
 		}
 	}
 	return out, nil
+}
+
+// ApplyEnv contributes runtime environment variables declared in each installed
+// component's Spec.EnvVars (on the proxy hot path).
+func ApplyEnv(vars map[string]string, tcDir string) {
+	if vars == nil {
+		return
+	}
+	var roots Roots
+	rootsReady := false
+	for name, spec := range specs {
+		if len(spec.EnvVars) == 0 || !IsInstalled(tcDir, name) {
+			continue
+		}
+		if !rootsReady {
+			var err error
+			if roots, err = RootsFor(filepath.Base(tcDir)); err != nil {
+				return
+			}
+			rootsReady = true
+		}
+		root := spec.InstallRoot(roots)
+		for envName, subdir := range spec.EnvVars {
+			vars[envName] = filepath.Join(root, subdir)
+		}
+	}
 }
