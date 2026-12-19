@@ -415,7 +415,17 @@ jobs:
           sudo apt-get install -y ${{ matrix.apt_packages }}
       - name: Install macOS test shells
         if: matrix.kind == 'unix' && runner.os == 'macOS' && matrix.brew_packages != ''
-        run: brew install ${{ matrix.brew_packages }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ matrix.brew_packages }}" = "fish" ]; then
+            gh release download 4.9.3 --repo fish-shell/fish-shell --pattern 'fish-4.9.3.pkg' --dir "${RUNNER_TEMP}"
+            echo "fb489929e25e66b8c026a1da8935f68f828134e115a1706f360ed73149b843a9  ${RUNNER_TEMP}/fish-4.9.3.pkg" | shasum -a 256 -c -
+            sudo installer -pkg "${RUNNER_TEMP}/fish-4.9.3.pkg" -target /
+            echo "/usr/local/bin" >> "${GITHUB_PATH}"
+          else
+            brew install ${{ matrix.brew_packages }}
+          fi
       - name: Show Unix shell version
         if: matrix.kind == 'unix'
         run: |
