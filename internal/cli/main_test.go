@@ -20,7 +20,14 @@ func TestMain(m *testing.M) {
 	os.Exit(runTestMain(m))
 }
 
+func isTestHelperSubprocess() bool {
+	return os.Getenv("CJV_TEST_INVOCATION_REPORT") != "" || os.Getenv("CJV_TEST_WAIT_READY") != ""
+}
+
 func runTestMain(m *testing.M) int {
+	if isTestHelperSubprocess() {
+		return m.Run()
+	}
 	if os.Getenv("CI") == "true" {
 		return runWithPathGuard(m)
 	}
