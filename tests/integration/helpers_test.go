@@ -22,7 +22,6 @@ import (
 
 	"github.com/Zxilly/cjv/internal/dist"
 	sdktarget "github.com/Zxilly/cjv/internal/target"
-	"github.com/Zxilly/cjv/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -84,7 +83,7 @@ func buildCachedBinaries() error {
 	// Build stub executable once
 	stubSrc := filepath.Join(buildTmpDir, "stub.go")
 	if err := os.WriteFile(stubSrc, []byte(stubSourceCode), 0o644); err != nil {
-		return fmt.Errorf("failed to write stub source: %v", err)
+		return fmt.Errorf("failed to write stub source: %w", err)
 	}
 	cachedStubBinary = filepath.Join(buildTmpDir, "stub")
 	if runtime.GOOS == "windows" {
@@ -98,7 +97,7 @@ func buildCachedBinaries() error {
 	// Create platform-appropriate CJV archive once
 	binaryData, err := os.ReadFile(cachedCJVBinary)
 	if err != nil {
-		return fmt.Errorf("failed to read cjv binary: %v", err)
+		return fmt.Errorf("failed to read cjv binary: %w", err)
 	}
 	if runtime.GOOS == "windows" {
 		cachedCJVArchive = zipFromData("cjv.exe", binaryData)
@@ -368,36 +367,4 @@ func newUnifiedNightlyServer(t *testing.T, sdkArchive []byte, sdkHash string) *h
 	})
 	t.Cleanup(server.Close)
 	return server
-}
-
-// mockCJVDownloadServer creates a mock server serving only the CJV binary archive.
-func mockCJVDownloadServer(t *testing.T) *httptest.Server {
-	t.Helper()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if runtime.GOOS == "windows" {
-			w.Header().Set("Content-Type", "application/zip")
-		} else {
-			w.Header().Set("Content-Type", "application/gzip")
-		}
-		_, _ = w.Write(cachedCJVArchive)
-	}))
-
-	t.Cleanup(server.Close)
-	return server
-}
-
-// mockCJVDownloadServerWithSDK creates a mock server for the CJV binary + SDK (text stubs).
-func mockCJVDownloadServerWithSDK(t *testing.T) *httptest.Server {
-	t.Helper()
-	sdkArchive, sdkHash := testutil.CreateMockSDKZip("1.0.5")
-	return newMockSDKServer(t, sdkArchive, sdkHash)
-}
-
-// mockCJVDownloadServerWithExecutableSDK creates a mock server for the CJV binary
-// + SDK with real executable stubs, for testing proxy execution.
-func mockCJVDownloadServerWithExecutableSDK(t *testing.T) *httptest.Server {
-	t.Helper()
-	sdkArchive, sdkHash := createExecutableMockSDKZip(t, cachedStubBinary)
-	return newMockSDKServer(t, sdkArchive, sdkHash)
 }
