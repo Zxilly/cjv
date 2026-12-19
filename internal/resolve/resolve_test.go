@@ -5,12 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/Zxilly/cjv/internal/cjverr"
 	"github.com/Zxilly/cjv/internal/component"
 	"github.com/Zxilly/cjv/internal/config"
 	"github.com/Zxilly/cjv/internal/config/configtest"
+	"github.com/Zxilly/cjv/internal/env"
 	"github.com/Zxilly/cjv/internal/progress"
 	"github.com/Zxilly/cjv/internal/sdktools"
 	sdktarget "github.com/Zxilly/cjv/internal/target"
@@ -19,6 +21,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func setupFakeToolchain(t *testing.T, home, name string) string {
+	t.Helper()
+	tcDir := filepath.Join(home, "toolchains", name)
+	binDir := filepath.Join(tcDir, "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o755))
+
+	cjcName := "cjc"
+	if runtime.GOOS == "windows" {
+		cjcName = "cjc.exe"
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, cjcName), []byte("stub"), 0o755))
+	return tcDir
+}
 
 func TestShouldAutoInstall_RespectsExplicitSetting(t *testing.T) {
 	s := config.DefaultSettings()
@@ -157,7 +173,6 @@ func TestActiveTargetResolvesInstalledTargetSDK(t *testing.T) {
 
 	active, err := ActiveTarget(t.Context(), hostName, "ohos")
 	require.NoError(t, err)
-	// Name is the host toolchain identity; Dir/root is the target SDK.
 	assert.Equal(t, hostName, active.Name)
 	assert.Equal(t, targetDir, active.Dir)
 	assert.Equal(t, []string{"ohos"}, active.Targets)
@@ -190,10 +205,8 @@ func TestActiveDoesNotAutoInstallOverBrokenTargetRecord(t *testing.T) {
 	hostDir := filepath.Join(home, "toolchains", "sts")
 	require.NoError(t, toolchain.WriteInstallation(hostDir, toolchain.Installation{Release: "sts-2.0.0", Tuple: hostTuple}))
 	targetDir := filepath.Join(home, "toolchains", "sts-"+hostTuple+"-ohos")
-	// A tracking directory exists but its required installation record is lost.
-	// This must remain a record error rather than becoming an install request.
-	require.NoError(t, os.MkdirAll(targetDir, 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(home, config.ToolchainFileName), []byte("[toolchain]\nchannel = 'sts'\ntargets = ['ohos']\n"), 0644))
+	require.NoError(t, os.MkdirAll(targetDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(home, config.ToolchainFileName), []byte("[toolchain]\nchannel = 'sts'\ntargets = ['ohos']\n"), 0o644))
 	sf, err := config.DefaultSettingsFile()
 	require.NoError(t, err)
 	autoInstall := true
@@ -320,9 +333,6 @@ func TestActiveAutoInstallsMissingHostToolchain(t *testing.T) {
 	assert.Equal(t, "lts-1.0.5", gotInput)
 }
 
-// Proxy auto-install runs the same installation flow as `cjv install`: the
-// managed cjv binary and the proxy links are established, not just the SDK
-// directory, so the freshly installed toolchain is reachable through bin/.
 func TestActiveAutoInstallCreatesManagedBinaryAndProxyLinks(t *testing.T) {
 	home := t.TempDir()
 	configtest.Isolate(t, home)
@@ -346,28 +356,6 @@ func TestActiveAutoInstallCreatesManagedBinaryAndProxyLinks(t *testing.T) {
 		assert.FileExists(t, filepath.Join(home, "bin", sdktools.PlatformBinaryName(tool)),
 			"proxy link for %q should exist after auto-install", tool)
 	}
-}
-
-func TestActiveRunsToolchainRecoveryBeforeResolving(t *testing.T) {
-	home := t.TempDir()
-	configtest.Isolate(t, home)
-	t.Setenv(config.EnvToolchain, "")
-	require.NoError(t, config.EnsureDirs())
-
-	backup := filepath.Join(home, "toolchains", ".fstx-crash", "0-lts-1.0.5")
-	require.NoError(t, os.MkdirAll(backup, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(backup, "release.txt"), []byte("old"), 0o644))
-
-	settings := config.DefaultSettings()
-	settings.DefaultToolchain = "lts"
-	settings.AutoInstall = false
-	require.NoError(t, config.SaveSettings(&settings, filepath.Join(home, ".cjv", "settings.toml")))
-
-	active, err := Active(context.Background(), "")
-
-	require.NoError(t, err)
-	assert.Equal(t, "lts", active.Name)
-	assert.FileExists(t, filepath.Join(home, "toolchains", "lts-1.0.5", "release.txt"))
 }
 
 func TestActiveAutoInstallFailureReportsToolchainMissing(t *testing.T) {
@@ -461,4 +449,98 @@ func TestEnsureComponentsInvalidAndAutoInstallFailures(t *testing.T) {
 	err = ensureComponents(context.Background(), "lts-1.0.5", tcDir, &settings, []string{"docs"}, progress.Discard)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "docs")
+}
+
+func TestActiveRuntimeEnv_DefaultToolchain(t *testing.T) {
+	home := t.TempDir()
+	configtest.Isolate(t, home)
+	t.Setenv("CJV_TOOLCHAIN", "")
+
+	setupFakeToolchain(t, home, "lts-1.0.5")
+
+	settings := config.DefaultSettings()
+	settings.DefaultToolchain = "lts-1.0.5"
+	require.NoError(t, config.SaveSettings(&settings, filepath.Join(home, ".cjv", "settings.toml")))
+
+	result, err := ActiveRuntimeEnv(context.Background(), "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, result)
+
+	val, ok := env.LookupValue(result, "CJV_TOOLCHAIN")
+	assert.True(t, ok, "CJV_TOOLCHAIN should be set")
+	assert.Contains(t, val, "lts-1.0.5")
+}
+
+func TestActiveRuntimeEnv_WithOverride(t *testing.T) {
+	home := t.TempDir()
+	configtest.Isolate(t, home)
+	t.Setenv("CJV_TOOLCHAIN", "")
+
+	setupFakeToolchain(t, home, "sts-1.0.3")
+
+	settings := config.DefaultSettings()
+	settings.DefaultToolchain = "lts-1.0.5"
+	require.NoError(t, config.SaveSettings(&settings, filepath.Join(home, ".cjv", "settings.toml")))
+
+	result, err := ActiveRuntimeEnv(context.Background(), "sts-1.0.3")
+	require.NoError(t, err)
+
+	val, ok := env.LookupValue(result, "CJV_TOOLCHAIN")
+	assert.True(t, ok, "CJV_TOOLCHAIN should be set")
+	assert.Contains(t, val, "sts-1.0.3")
+}
+
+func TestActiveRuntimeEnv_NoToolchain(t *testing.T) {
+	home := t.TempDir()
+	configtest.Isolate(t, home)
+	t.Setenv("CJV_TOOLCHAIN", "")
+
+	settings := config.DefaultSettings()
+	require.NoError(t, config.SaveSettings(&settings, filepath.Join(home, ".cjv", "settings.toml")))
+
+	_, err := ActiveRuntimeEnv(context.Background(), "")
+	assert.Error(t, err)
+}
+
+func TestActiveRuntimeEnv_ToolchainFileTargetsTriggerAutoInstall(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+	configtest.Isolate(t, home)
+	t.Setenv("CJV_TOOLCHAIN", "")
+	t.Chdir(cwd)
+
+	setupFakeToolchain(t, home, "sts-2.0.0")
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, config.ToolchainFileName), []byte(`[toolchain]
+channel = "sts"
+targets = ["ohos"]
+`), 0o644))
+
+	settings := config.DefaultSettings()
+	settings.AutoInstall = true
+	require.NoError(t, config.SaveSettings(&settings, filepath.Join(home, ".cjv", "settings.toml")))
+
+	oldAutoInstall := AutoInstallFunc
+	var gotInput string
+	var gotTargets []string
+	AutoInstallFunc = func(ctx context.Context, input string, targets []string) error {
+		gotInput = input
+		gotTargets = append([]string(nil), targets...)
+		key, err := sdktarget.CurrentTargetTuple(settings.DefaultHost, "ohos")
+		require.NoError(t, err)
+		name := toolchain.ToolchainName{Channel: toolchain.STS, Target: key}.String()
+		require.NoError(t, os.MkdirAll(filepath.Join(home, "toolchains", name), 0o755))
+		parsedName, err := toolchain.ParseToolchainName(name)
+		require.NoError(t, err)
+		if parsedName.Version == "" && parsedName.Target != "" {
+			parsedName.Version = "2.0.0"
+			require.NoError(t, toolchain.WriteInstallation(filepath.Join(home, "toolchains", name), toolchain.Installation{Release: parsedName.String(), Tuple: parsedName.Target}))
+		}
+		return nil
+	}
+	t.Cleanup(func() { AutoInstallFunc = oldAutoInstall })
+
+	_, err := ActiveRuntimeEnv(context.Background(), "")
+	require.NoError(t, err)
+	assert.Equal(t, "sts", gotInput)
+	assert.Equal(t, []string{"ohos"}, gotTargets)
 }

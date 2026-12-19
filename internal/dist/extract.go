@@ -7,10 +7,11 @@ import (
 	"path/filepath"
 
 	"github.com/Zxilly/cjv/internal/fsops"
+	"github.com/Zxilly/cjv/internal/ohos"
 	"github.com/codeclysm/extract/v4"
 )
 
-var prepareExtractedTree = preparePlatformTree
+var prepareExtractedTree = ohos.PrepareTree
 
 // InstallSDK extracts an SDK archive into destDir, unwrapping the single
 // top-level directory SDK archives are shipped in.
@@ -22,9 +23,7 @@ func InstallSDK(ctx context.Context, archivePath, destDir string) error {
 // ExtractFlattened unpacks archivePath into destDir, returning the relative
 // forward-slash paths of every file and symlink created (directories are
 // not recorded). When stripTopLevel is true and the archive has a single
-// top-level directory, that directory is unwrapped (matches how SDK and
-// stdx archives are shipped); when false the archive is merged verbatim
-// (used for docs archives, which are already flat).
+// top-level directory, that directory is unwrapped.
 func ExtractFlattened(ctx context.Context, archivePath, destDir string, stripTopLevel bool) ([]string, error) {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed to create install directory: %w", err)

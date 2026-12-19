@@ -1,12 +1,14 @@
 // Package dist reads the SDK distribution and fetches its artifacts. Source
 // lazily loads and caches the channel manifests (versions.json for LTS and
-// STS, nightly.json for nightly). Downloads are resumable, checksum-verified,
-// and retried on transient failures. Preparation owns the installation lock,
-// staging space, and downloaded archives until publication.
+// STS, plus per-channel split manifests such as nightly.json and cjcj.json).
+// Downloads are resumable, checksum-verified, and retried on transient
+// failures. Preparation owns the installation lock, staging space, and
+// downloaded archives until publication.
 package dist
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,70 +25,66 @@ import (
 	"github.com/Zxilly/cjv/internal/toolchain"
 )
 
-const (
-	distributionManifestName = "versions.json"
-	nightlyManifestName      = "nightly.json"
-)
+const distributionManifestName = "versions.json"
+
+// splitManifestFiles lists channels published in dedicated per-channel JSON
+// documents next to versions.json.
+var splitManifestFiles = map[toolchain.Channel]string{
+	toolchain.Nightly: "nightly.json",
+	toolchain.CJCJ:    "cjcj.json",
+}
+
+type splitManifest struct {
+	url      string
+	once     sync.Once
+	manifest *Manifest
+	err      error
+}
 
 // Source is the configured manifest-backed toolchain distribution source.
 type Source struct {
 	manifestURL string
-	nightlyURL  string
 	root        *url.URL
 
 	once     sync.Once
 	manifest *Manifest
 	err      error
 
-	nightlyOnce     sync.Once
-	nightlyManifest *Manifest
-	nightlyErr      error
+	splits map[toolchain.Channel]*splitManifest
 }
 
-// ManifestFetchError reports an HTTP response from a manifest endpoint.
-type ManifestFetchError struct {
-	URL        string
-	StatusCode int
-}
-
-func (e *ManifestFetchError) Error() string {
-	return fmt.Sprintf("failed to fetch manifest: HTTP %d", e.StatusCode)
-}
-
-func (e *ManifestFetchError) Code() cjverr.ErrorCode { return cjverr.ErrorCodeHTTP }
-func (e *ManifestFetchError) Details() map[string]any {
-	return map[string]any{"status_code": e.StatusCode, "url": redactURL(e.URL)}
-}
-
-// NewSource resolves the active distribution source from settings. A nightly
-// release whose manifest entry carries no checksum is completed from its
-// sha256 sidecar next to the asset.
+// NewSource resolves the active distribution source from settings.
 func NewSource(settings *config.Settings) (*Source, error) {
 	if settings == nil {
 		return nil, fmt.Errorf("distribution source requires settings")
 	}
-	rootValue := settings.ResolveDistServer()
-	if rootValue == "" {
-		root, err := manifestDirectory(settings.ManifestURL)
+	var (
+		root        *url.URL
+		manifestURL string
+		err         error
+	)
+	if rootValue := settings.ResolveDistServer(); rootValue == "" {
+		root, err = manifestDirectory(settings.ManifestURL)
 		if err != nil {
 			return nil, err
 		}
-		return &Source{
-			manifestURL: settings.ManifestURL,
-			nightlyURL:  root.JoinPath(nightlyManifestName).String(),
-			root:        root,
-		}, nil
+		manifestURL = settings.ManifestURL
+	} else {
+		root, err = parseDistributionRoot(rootValue)
+		if err != nil {
+			return nil, err
+		}
+		manifestURL = root.JoinPath(distributionManifestName).String()
 	}
 
-	root, err := parseDistributionRoot(rootValue)
-	if err != nil {
-		return nil, err
+	splits := make(map[toolchain.Channel]*splitManifest, len(splitManifestFiles))
+	for ch, filename := range splitManifestFiles {
+		splits[ch] = &splitManifest{url: root.JoinPath(filename).String()}
 	}
-	manifestURL := root.JoinPath(distributionManifestName).String()
 	return &Source{
 		manifestURL: manifestURL,
-		nightlyURL:  root.JoinPath(nightlyManifestName).String(),
 		root:        root,
+		splits:      splits,
 	}, nil
 }
 
@@ -136,43 +134,76 @@ func (s *Source) Manifest(ctx context.Context) (*Manifest, error) {
 	return s.manifest, s.err
 }
 
+func setSplitChannel(m *Manifest, ch toolchain.Channel, info *ChannelInfo) {
+	switch ch {
+	case toolchain.Nightly:
+		m.Channels.Nightly = info
+	case toolchain.CJCJ:
+		m.Channels.CJCJ = info
+	}
+}
+
 func (s *Source) manifestForChannel(ctx context.Context, channel toolchain.Channel) (*Manifest, error) {
-	if channel != toolchain.Nightly {
+	split, ok := s.splits[channel]
+	if !ok {
 		return s.Manifest(ctx)
 	}
-	s.nightlyOnce.Do(func() {
-		var channelInfo *ChannelInfo
-		channelInfo, s.nightlyErr = FetchChannelManifest(withMetadataCache(ctx), s.nightlyURL, toolchain.Nightly)
-		if s.nightlyErr != nil {
+	split.once.Do(func() {
+		channelInfo, err := FetchChannelManifest(withMetadataCache(ctx), split.url, channel)
+		if err != nil {
 			var fetchErr *ManifestFetchError
-			if (errors.As(s.nightlyErr, &fetchErr) && fetchErr.StatusCode == http.StatusNotFound) ||
-				(Offline(ctx) && errors.Is(s.nightlyErr, os.ErrNotExist)) {
-				s.nightlyManifest, s.nightlyErr = s.Manifest(ctx)
+			if (errors.As(err, &fetchErr) && fetchErr.StatusCode == http.StatusNotFound) ||
+				errors.Is(err, ErrManifestChannelMissing) ||
+				(Offline(ctx) && errors.Is(err, os.ErrNotExist)) {
+				split.manifest, split.err = s.Manifest(ctx)
+				return
 			}
+			split.err = err
 			return
 		}
-		s.nightlyManifest = &Manifest{}
-		s.nightlyManifest.Channels.Nightly = channelInfo
-		s.nightlyErr = s.resolveManifestURLs(s.nightlyManifest)
+		m := &Manifest{}
+		setSplitChannel(m, channel, channelInfo)
+		if err := s.resolveManifestURLs(m); err != nil {
+			split.err = err
+			return
+		}
+		split.manifest = m
 	})
-	return s.nightlyManifest, s.nightlyErr
+	return split.manifest, split.err
 }
 
 // ResolveToolchain selects one concrete toolchain artifact from the manifest.
 func (s *Source) ResolveToolchain(ctx context.Context, channel toolchain.Channel, version, tuple string) (ToolchainRelease, error) {
-	manifest, err := s.manifestForChannel(ctx, channel)
-	if err != nil {
-		return ToolchainRelease{}, err
+	if minVer := channelMinVersion(channel); minVer != "" && version != "" && !toolchain.IsVersionSelector(version) && !channel.SupportsVersion(version) {
+		return ToolchainRelease{}, &cjverr.UnsupportedChannelVersionError{
+			Channel:    channel.String(),
+			Version:    version,
+			MinVersion: minVer,
+		}
+	}
+	var (
+		manifest *Manifest
+		err      error
+	)
+	if channel != toolchain.UnknownChannel {
+		manifest, err = s.manifestForChannel(ctx, channel)
+		if err != nil {
+			return ToolchainRelease{}, err
+		}
 	}
 	if toolchain.IsVersionSelector(version) {
 		channels := []toolchain.Channel{channel}
 		if channel == toolchain.UnknownChannel {
-			channels = []toolchain.Channel{toolchain.STS, toolchain.LTS, toolchain.Nightly}
+			// Bare version selectors never resolve against isolated channels such as cjcj.
+			channels = toolchain.BareVersionChannels()
 		}
 		found := false
 		for _, candidate := range channels {
 			candidateManifest, err := s.manifestForChannel(ctx, candidate)
 			if err != nil {
+				if channel == toolchain.UnknownChannel && errors.Is(err, ErrManifestChannelMissing) {
+					continue
+				}
 				return ToolchainRelease{}, err
 			}
 			versions, listErr := candidateManifest.ListVersions(candidate, tuple)
@@ -195,9 +226,28 @@ func (s *Source) ResolveToolchain(ctx context.Context, channel toolchain.Channel
 		}
 	}
 	if channel == toolchain.UnknownChannel {
-		channel, err = manifest.FindVersionChannel(version)
-		if err != nil {
-			return ToolchainRelease{}, err
+		found := false
+		for _, candidate := range toolchain.BareVersionChannels() {
+			candidateManifest, err := s.manifestForChannel(ctx, candidate)
+			if err != nil {
+				if errors.Is(err, ErrManifestChannelMissing) {
+					continue
+				}
+				return ToolchainRelease{}, err
+			}
+			chInfo, chErr := candidateManifest.getChannel(candidate)
+			if chErr != nil {
+				continue
+			}
+			if _, ok := chInfo.Versions[version]; ok {
+				manifest = candidateManifest
+				channel = candidate
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ToolchainRelease{}, &cjverr.VersionNotFoundError{Version: version}
 		}
 	}
 	if version == "" {
@@ -281,19 +331,35 @@ func (s *Source) ChannelVersionsByTuple(ctx context.Context, channel toolchain.C
 }
 
 func latestVersionForTuple(manifest *Manifest, channel toolchain.Channel, tuple string) (string, error) {
+	latest, err := manifest.GetLatestVersion(channel)
+	if err != nil {
+		return "", err
+	}
 	if tuple == "" {
-		return manifest.GetLatestVersion(channel)
+		return latest, nil
+	}
+	ch, err := manifest.getChannel(channel)
+	if err != nil {
+		return "", err
+	}
+	if platforms, ok := ch.Versions[latest]; ok {
+		if _, hasTuple := platforms[tuple]; hasTuple {
+			return latest, nil
+		}
 	}
 	versions, err := manifest.ListVersions(channel, tuple)
 	if err != nil {
 		return "", err
 	}
 	if len(versions) > 0 {
+		if isStableVersion(latest) {
+			for _, v := range versions {
+				if isStableVersion(v) {
+					return v, nil
+				}
+			}
+		}
 		return versions[0], nil
-	}
-	latest, err := manifest.GetLatestVersion(channel)
-	if err != nil {
-		return "", err
 	}
 	return "", &cjverr.VersionNotAvailableError{Version: latest, Target: tuple}
 }
@@ -329,6 +395,9 @@ func (s *Source) resolveManifestURLs(m *Manifest) error {
 	channels := []*ChannelInfo{&m.Channels.LTS, &m.Channels.STS}
 	if m.Channels.Nightly != nil {
 		channels = append(channels, m.Channels.Nightly)
+	}
+	if m.Channels.CJCJ != nil {
+		channels = append(channels, m.Channels.CJCJ)
 	}
 	for _, channel := range channels {
 		for version, platforms := range channel.Versions {
@@ -440,4 +509,65 @@ func parseChannelOrAggregate(data []byte, channel toolchain.Channel) (*ChannelIn
 		return aggregated.getChannel(channel)
 	}
 	return nil, channelErr
+}
+
+func parseSHA256(content string) string {
+	digest := strings.TrimSpace(content)
+	if len(digest) != 64 {
+		return ""
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return ""
+	}
+	return strings.ToLower(digest)
+}
+
+var errChecksumSidecarMalformed = errors.New("nightly checksum sidecar is malformed (expected 64 hex chars)")
+
+const nightlyChecksumMissingCache = `{"status_code":404}`
+
+func nightlySidecarURL(assetURL string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(assetURL))
+	if err != nil {
+		return "", fmt.Errorf("invalid nightly asset URL: %w", err)
+	}
+	u.Path += ".sha256"
+	if u.RawPath != "" {
+		u.RawPath += ".sha256"
+	}
+	return u.String(), nil
+}
+
+// FetchNightlySHA256 fetches the optional sha256 sidecar for assetURL. A 404
+// represents an upstream release that relies on TLS transport integrity.
+func FetchNightlySHA256(ctx context.Context, assetURL string) (string, error) {
+	sidecarURL, err := nightlySidecarURL(assetURL)
+	if err != nil {
+		return "", err
+	}
+	body, err := cachedMetadata(ctx, sidecarURL, func() ([]byte, error) {
+		data, err := fetchMetadata(ctx, sidecarURL)
+		if err != nil {
+			var fetchErr *ManifestFetchError
+			if errors.As(err, &fetchErr) && fetchErr.StatusCode == http.StatusNotFound {
+				return []byte(nightlyChecksumMissingCache), nil
+			}
+			return nil, err
+		}
+		if parseSHA256(string(data)) == "" {
+			return nil, errChecksumSidecarMalformed
+		}
+		return data, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch nightly checksum: %w", err)
+	}
+	if string(body) == nightlyChecksumMissingCache {
+		return "", nil
+	}
+	sha := parseSHA256(string(body))
+	if sha == "" {
+		return "", errChecksumSidecarMalformed
+	}
+	return sha, nil
 }

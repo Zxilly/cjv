@@ -1,3 +1,6 @@
+// Package testutil provides fixtures shared by cjv's tests: mock distribution
+// servers serving manifests and SDK archives, a progress recorder, and a
+// guard that restores the Windows registry PATH.
 package testutil
 
 import (
@@ -13,17 +16,31 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/Zxilly/cjv/internal/dist"
+	"github.com/Zxilly/cjv/internal/progress"
 	"github.com/Zxilly/cjv/internal/sdktools"
 	sdktarget "github.com/Zxilly/cjv/internal/target"
 	"github.com/Zxilly/cjv/internal/toolchain"
 )
 
-// MockSDKZip builds an SDK zip carrying a stub for every proxied tool at its
-// platform-correct relative path, plus the envsetup scripts.
-func MockSDKZip() ([]byte, string) {
+// ProgressRecorder is a progress.Sink that keeps the kind of every event it
+// receives, in order, so a test can assert what an operation reported.
+type ProgressRecorder struct {
+	mu    sync.Mutex
+	Kinds []progress.Kind
+}
+
+// Report implements progress.Sink.
+func (r *ProgressRecorder) Report(e progress.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Kinds = append(r.Kinds, e.Kind)
+}
+
+func buildMockSDKZip(version string) ([]byte, string) {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 
@@ -39,13 +56,17 @@ func MockSDKZip() ([]byte, string) {
 		}
 	}
 
+	suffix := ""
+	if version != "" {
+		suffix = "-" + version
+	}
 	for _, tool := range sdktools.AllProxyTools() {
 		relPath := sdktools.ToolRelativePath(tool)
 		name := "cangjie/" + relPath
 		if runtime.GOOS == "windows" {
 			name += ".exe"
 		}
-		writeEntry(name, "stub-"+tool, 0o755)
+		writeEntry(name, "stub-"+tool+suffix, 0o755)
 	}
 	writeEntry("cangjie/envsetup.sh", "export CANGJIE_HOME=\"$PWD\"", 0o666)
 	writeEntry("cangjie/envsetup.ps1", "$env:CANGJIE_HOME = $PWD.Path", 0o666)
@@ -55,6 +76,18 @@ func MockSDKZip() ([]byte, string) {
 	}
 	hash := sha256.Sum256(buf.Bytes())
 	return buf.Bytes(), hex.EncodeToString(hash[:])
+}
+
+// MockSDKZip builds an SDK zip carrying an executable stub for every proxied
+// tool at its platform-correct relative path, plus the envsetup scripts.
+func MockSDKZip() ([]byte, string) {
+	return buildMockSDKZip("")
+}
+
+// CreateMockSDKZip builds a version-tagged SDK zip archive so different
+// versions produce distinct archive digests.
+func CreateMockSDKZip(version string) ([]byte, string) {
+	return buildMockSDKZip(version)
 }
 
 // MockTarGz builds a tar.gz from name->content entries.
@@ -100,6 +133,38 @@ func serveManifestAndSDK(t testing.TB, manifest func(base string) dist.Manifest,
 	return server
 }
 
+func serveHostManifest(t testing.TB, ltsVer, stsVer string, sdkData []byte, sha string) *httptest.Server {
+	t.Helper()
+	pk, err := sdktarget.CurrentHostTuple("")
+	if err != nil {
+		t.Fatalf("failed to get host tuple: %v", err)
+	}
+	return serveManifestAndSDK(t, func(base string) dist.Manifest {
+		var manifest dist.Manifest
+		manifest.Channels.LTS = dist.ChannelInfo{
+			Latest: ltsVer,
+			Versions: map[string]map[string]dist.DownloadInfo{
+				ltsVer: {pk: {Name: "cangjie-sdk-" + ltsVer + ".zip", SHA256: sha, URL: base + "/download/cangjie-sdk-" + ltsVer + ".zip"}},
+			},
+		}
+		manifest.Channels.STS = dist.ChannelInfo{
+			Latest: stsVer,
+			Versions: map[string]map[string]dist.DownloadInfo{
+				stsVer: {pk: {Name: "cangjie-sdk-" + stsVer + ".zip", SHA256: sha, URL: base + "/download/cangjie-sdk-" + stsVer + ".zip"}},
+			},
+		}
+		return manifest
+	}, sdkData)
+}
+
+// MockDistServer creates a mock distribution server providing
+// /sdk-versions.json (lts 1.0.5, sts 1.1.0-beta.1) and SDK archive downloads.
+func MockDistServer(t testing.TB) *httptest.Server {
+	t.Helper()
+	archive, hash := CreateMockSDKZip("1.0.5")
+	return serveHostManifest(t, "1.0.5", "1.1.0-beta.1", archive, hash)
+}
+
 // ValidMockServer serves a manifest at /sdk-versions.json with lts 1.0.5 and
 // sts 2.0.0 for the host, both backed by MockSDKZip under /download/.
 func ValidMockServer(t testing.TB) *httptest.Server {
@@ -112,31 +177,12 @@ func ValidMockServer(t testing.TB) *httptest.Server {
 // and sts 2.0.0 for the host, both backed by the given archive.
 func MockServerWithSDK(t testing.TB, sdkData []byte, sha string) *httptest.Server {
 	t.Helper()
-	pk, err := sdktarget.CurrentHostTuple("")
-	if err != nil {
-		t.Fatalf("failed to get host tuple: %v", err)
-	}
-	return serveManifestAndSDK(t, func(base string) dist.Manifest {
-		var manifest dist.Manifest
-		manifest.Channels.LTS = dist.ChannelInfo{
-			Latest: "1.0.5",
-			Versions: map[string]map[string]dist.DownloadInfo{
-				"1.0.5": {pk: {Name: "cangjie-sdk-1.0.5.zip", SHA256: sha, URL: base + "/download/cangjie-sdk-1.0.5.zip"}},
-			},
-		}
-		manifest.Channels.STS = dist.ChannelInfo{
-			Latest: "2.0.0",
-			Versions: map[string]map[string]dist.DownloadInfo{
-				"2.0.0": {pk: {Name: "cangjie-sdk-2.0.0.zip", SHA256: sha, URL: base + "/download/cangjie-sdk-2.0.0.zip"}},
-			},
-		}
-		return manifest
-	}, sdkData)
+	return serveHostManifest(t, "1.0.5", "2.0.0", sdkData, sha)
 }
 
-// MockServerWithTargetSDKs publishes channel at version for the host and
-// each target environment, so a host toolchain and its target variants can
-// be installed together. The other channel gets one host-only release.
+// MockServerWithTargetSDKs publishes channel at version for the host and each
+// target environment, so a host toolchain and its target variants can be
+// installed together.
 func MockServerWithTargetSDKs(t testing.TB, channel toolchain.Channel, version string, targets ...string) *httptest.Server {
 	t.Helper()
 	sdkData, sha := MockSDKZip()
@@ -164,13 +210,24 @@ func MockServerWithTargetSDKs(t testing.TB, channel toolchain.Channel, version s
 				Versions: map[string]map[string]dist.DownloadInfo{v: {hostKey: {Name: name, SHA256: sha, URL: base + "/download/" + name}}},
 			}
 		}
+		targetChannel := dist.ChannelInfo{
+			Latest:   version,
+			Versions: map[string]map[string]dist.DownloadInfo{version: platforms},
+		}
 		var manifest dist.Manifest
-		if channel == toolchain.LTS {
-			manifest.Channels.LTS = dist.ChannelInfo{Latest: version, Versions: map[string]map[string]dist.DownloadInfo{version: platforms}}
-			manifest.Channels.STS = hostOnly("2.0.0")
-		} else {
-			manifest.Channels.LTS = hostOnly("1.0.5")
-			manifest.Channels.STS = dist.ChannelInfo{Latest: version, Versions: map[string]map[string]dist.DownloadInfo{version: platforms}}
+		manifest.Channels.LTS = hostOnly("1.0.5")
+		manifest.Channels.STS = hostOnly("2.0.0")
+		switch channel {
+		case toolchain.LTS:
+			manifest.Channels.LTS = targetChannel
+		case toolchain.STS:
+			manifest.Channels.STS = targetChannel
+		case toolchain.Nightly:
+			manifest.Channels.Nightly = &targetChannel
+		case toolchain.CJCJ:
+			manifest.Channels.CJCJ = &targetChannel
+		default:
+			t.Fatalf("unsupported mock channel: %s", channel)
 		}
 		return manifest
 	}, sdkData)
@@ -178,8 +235,7 @@ func MockServerWithTargetSDKs(t testing.TB, channel toolchain.Channel, version s
 
 // SplitNightlyMockServer serves a distribution root at /corp/cjv with
 // versions.json (lts 1.0.5, sts 1.1.0) and a separate nightly.json whose one
-// release also publishes a docs component. Artifact links are relative to
-// the root, as a dist_server publishes them.
+// release also publishes a docs component.
 func SplitNightlyMockServer(t testing.TB) *httptest.Server {
 	t.Helper()
 	sdkData, sha := MockSDKZip()

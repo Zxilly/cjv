@@ -10,7 +10,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// processName returns the name of the process with the given PID.
 func processName(pid int) (string, error) {
 	h, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
@@ -33,3 +32,5 @@ func processName(pid int) (string, error) {
 	}
 	return "", fmt.Errorf("process %d not found", pid)
 }
+
+func applyPlatformVars(_ map[string]string, _ []string) {}

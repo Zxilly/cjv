@@ -1,14 +1,16 @@
-// Package proxy runs an SDK tool (cjc, cjpm, ...) through cjv: cmd/cjv routes
-// here when the binary is invoked under a tool's name. It resolves the active
-// toolchain and its environment, guards against proxy recursion, and executes
-// the real tool.
+// Package proxy runs SDK tools (cjc, cjpm, ...) through cjv and executes
+// managed child commands while preserving exit codes and forwarding
+// termination signals.
 package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -22,6 +24,10 @@ import (
 )
 
 const maxRecursion = 20
+
+// ExitCodeError aliases cjverr.ExitCodeError so callers in cmd/cjv and cli can
+// unwrap child exit statuses consistently.
+type ExitCodeError = cjverr.ExitCodeError
 
 // ExtractToolName extracts the tool name from argv[0], stripping directory and .exe suffix.
 func ExtractToolName(argv0 string) string {
@@ -50,13 +56,9 @@ func checkRecursion(count int) error {
 	return nil
 }
 
-// GetRecursionCount reads the recursion counter from the environment.
-//
-// cjv always writes a valid non-negative integer (see BuildProxyEnv). A value
-// that fails to parse therefore means the counter was corrupted by something
-// outside cjv; rather than silently resetting to 0 (which would defeat the
-// infinite-proxy-loop guard), we fail safe by reporting the recursion limit so
-// checkRecursion trips immediately.
+// GetRecursionCount reads the recursion counter from the environment. A value
+// that fails to parse fails safe to the recursion limit so corrupted values
+// cannot defeat the loop guard.
 func GetRecursionCount() int {
 	s := os.Getenv(config.EnvRecursionCount)
 	if s == "" {
@@ -94,8 +96,90 @@ func Run(ctx context.Context, toolName string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 
 	proxyEnv := rt.ProxyEnv(os.Environ(), count)
 
 	return execTool(ctx, binary, remainingArgs, proxyEnv)
+}
+
+// RunCmd starts an unstarted command, relays termination signals to it, and
+// waits for completion. Nonzero child exits are returned as *ExitCodeError;
+// start and other wait errors are preserved.
+func RunCmd(ctx context.Context, cmd *exec.Cmd) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	forwarder := newTerminationForwarder()
+	defer forwarder.stop()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	forwarder.attach(cmd.Process)
+
+	if err := cmd.Wait(); err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			return &cjverr.ExitCodeError{Code: exitErr.ExitCode()}
+		}
+		return err
+	}
+	return nil
+}
+
+// terminationForwarder keeps the parent alive long enough to collect the
+// child's exit status and relays termination signals to the child.
+// Interception starts before the child is spawned, so signals arriving before
+// attach are buffered and replayed once the process handle is available.
+type terminationForwarder struct {
+	sigCh  chan os.Signal
+	procCh chan *os.Process
+	done   chan struct{}
+}
+
+func newTerminationForwarder() *terminationForwarder {
+	f := &terminationForwarder{
+		sigCh:  make(chan os.Signal, 1),
+		procCh: make(chan *os.Process, 1),
+		done:   make(chan struct{}),
+	}
+	signal.Notify(f.sigCh, terminationSignals...)
+	go f.run()
+	return f
+}
+
+func (f *terminationForwarder) run() {
+	var proc *os.Process
+	var pending []os.Signal
+	for {
+		select {
+		case proc = <-f.procCh:
+			for _, sig := range pending {
+				forwardSignal(proc, sig, f.done)
+			}
+			pending = nil
+		case sig := <-f.sigCh:
+			if proc == nil {
+				pending = append(pending, sig)
+				continue
+			}
+			forwardSignal(proc, sig, f.done)
+		case <-f.done:
+			return
+		}
+	}
+}
+
+func (f *terminationForwarder) attach(proc *os.Process) {
+	f.procCh <- proc
+}
+
+func (f *terminationForwarder) stop() {
+	close(f.done)
+	signal.Stop(f.sigCh)
 }

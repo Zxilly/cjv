@@ -16,27 +16,22 @@ import (
 	"github.com/Zxilly/cjv/internal/cjverr"
 	"github.com/Zxilly/cjv/internal/component"
 	"github.com/Zxilly/cjv/internal/config"
+	"github.com/Zxilly/cjv/internal/env"
 	"github.com/Zxilly/cjv/internal/lifecycle"
 	"github.com/Zxilly/cjv/internal/progress"
 	"github.com/Zxilly/cjv/internal/toolchain"
 )
 
-// AutoInstallFunc is the test seam for auto-install. Production defaults to
-// internal/lifecycle so main does not wire resolve back up to CLI.
+// AutoInstallFunc is the test seam for auto-install of host toolchains and targets.
 var AutoInstallFunc func(ctx context.Context, input string, targets []string) error
 
 // AutoInstallComponentsFunc is the test seam for missing component installs.
 var AutoInstallComponentsFunc func(ctx context.Context, input string, components []string) error
 
-// autoInstallProgress is the adapter auto-install reports to. The proxy path
-// runs before any renderer exists and its stdout belongs to the proxied
-// tool, so every message and the download bar go to stderr.
 type progressKey struct{}
-
 type autoInstallKey struct{}
 
-// WithAutoInstall overrides automatic preparation for one operation. Query
-// commands use false without changing process-wide configuration.
+// WithAutoInstall overrides automatic preparation for one operation.
 func WithAutoInstall(ctx context.Context, enabled bool) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -65,6 +60,13 @@ type ActiveToolchain struct {
 	Components []string
 }
 
+// Runtime pairs the active toolchain selection with the environment derived
+// from it.
+type Runtime struct {
+	env.Runtime
+	Active ActiveToolchain
+}
+
 func Active(ctx context.Context, tcOverride string) (ActiveToolchain, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -84,17 +86,23 @@ func Active(ctx context.Context, tcOverride string) (ActiveToolchain, error) {
 	if err != nil {
 		return ActiveToolchain{}, err
 	}
+
 	var install func(context.Context) error
-	if installFunc := autoInstallFunc(sink); autoInstall && installFunc != nil {
+	if autoInstall {
 		install = func(ctx context.Context) error {
-			sink.Report(progress.Event{Kind: progress.AutoInstalling, Subject: tcName})
-			if installErr := installFunc(ctx, tcName, targets); installErr != nil {
-				sink.Report(progress.Event{Kind: progress.AutoInstallFailed, Subject: tcName, Err: installErr})
-				return &cjverr.ToolchainNotInstalledError{Name: tcName, Cause: installErr}
+			err := runAutoInstall(ctx, sink, tcName, func(ctx context.Context) error {
+				if AutoInstallFunc != nil {
+					return AutoInstallFunc(ctx, tcName, targets)
+				}
+				return lifecycle.Install(ctx, lifecycle.InstallRequest{Toolchain: tcName, Targets: targets}, lifecycle.Options{Progress: sink})
+			})
+			if err != nil {
+				return &cjverr.ToolchainNotInstalledError{Name: tcName, Cause: err}
 			}
 			return nil
 		}
 	}
+
 	tcDir, displayName, err := toolchain.PrepareActive(ctx, tcName, install)
 	if err != nil {
 		return ActiveToolchain{}, err
@@ -119,14 +127,6 @@ func Active(ctx context.Context, tcOverride string) (ActiveToolchain, error) {
 
 // ActiveTarget resolves the installed cross-compilation target SDK for the
 // given target suffix, layered on the host toolchain selected by tcOverride.
-// Unlike Active (which rejects target variants as the active toolchain), this
-// returns an ActiveToolchain whose Dir is the target SDK's own directory so
-// callers can derive a standalone cross-compile environment from it, exactly
-// as the host toolchain is derived. Name remains the host toolchain identity
-// (e.g. "lts-1.0.5") — the logical toolchain being used — while Dir/root is the
-// target SDK and Targets names the cross target. The target SDK must already be
-// installed (cjv install <toolchain> --target <suffix>); this does not
-// auto-install it.
 func ActiveTarget(ctx context.Context, tcOverride, target string) (ActiveToolchain, error) {
 	host, err := Active(ctx, tcOverride)
 	if err != nil {
@@ -145,15 +145,65 @@ func ActiveTarget(ctx context.Context, tcOverride, target string) (ActiveToolcha
 		return ActiveToolchain{}, err
 	}
 	return ActiveToolchain{
-		Dir:    tcDir,
-		Name:   host.Name,
-		Source: host.Source,
-		// Components are not carried over: they were only ensured on the host,
-		// not verified against the target SDK dir, so claiming them here would
-		// mislabel the target SDK's component set.
+		Dir:        tcDir,
+		Name:       host.Name,
+		Source:     host.Source,
 		Targets:    []string{target},
 		Components: nil,
 	}, nil
+}
+
+// ActiveRuntime resolves the active toolchain (installing missing requirements
+// according to auto_install) and derives its environment.
+func ActiveRuntime(ctx context.Context, tcOverride string) (Runtime, error) {
+	active, err := Active(ctx, tcOverride)
+	if err != nil {
+		return Runtime{}, err
+	}
+	return runtimeFor(active)
+}
+
+// ActiveTargetRuntime is ActiveRuntime for a cross-compilation target.
+func ActiveTargetRuntime(ctx context.Context, tcOverride, target string) (Runtime, error) {
+	active, err := ActiveTarget(ctx, tcOverride, target)
+	if err != nil {
+		return Runtime{}, err
+	}
+	return runtimeFor(active)
+}
+
+// ActiveRuntimeEnv resolves the active toolchain from context and builds the
+// full environment needed to run compiled Cangjie binaries.
+func ActiveRuntimeEnv(ctx context.Context, tcOverride string) ([]string, error) {
+	rt, err := ActiveRuntime(ctx, tcOverride)
+	if err != nil {
+		return nil, err
+	}
+	return rt.ProxyEnv(os.Environ(), 0), nil
+}
+
+func runtimeFor(active ActiveToolchain) (Runtime, error) {
+	rt, err := env.RuntimeForToolchain(active.Dir, active.Name)
+	if err != nil {
+		return Runtime{}, err
+	}
+	return Runtime{Runtime: rt, Active: active}, nil
+}
+
+func shouldAutoInstall(ctx context.Context, settings *config.Settings) (bool, error) {
+	if enabled, ok := ctx.Value(autoInstallKey{}).(bool); ok {
+		return enabled, nil
+	}
+	return config.ResolveAutoInstall(settings != nil && settings.AutoInstall)
+}
+
+func runAutoInstall(ctx context.Context, sink progress.Sink, subject string, fn func(context.Context) error) error {
+	sink.Report(progress.Event{Kind: progress.AutoInstalling, Subject: subject})
+	if err := fn(ctx); err != nil {
+		sink.Report(progress.Event{Kind: progress.AutoInstallFailed, Subject: subject, Err: err})
+		return err
+	}
+	return nil
 }
 
 func ensureTargets(ctx context.Context, tcInput, tcDir string, settings *config.Settings, targets []string, sink progress.Sink) error {
@@ -176,8 +226,7 @@ func ensureTargets(ctx context.Context, tcInput, tcDir string, settings *config.
 	var missingTargets []string
 	var missingNames []string
 	for _, target := range targets {
-		_, _, err := owned.FindTarget(target)
-		if err != nil {
+		if _, _, err := owned.FindTarget(target); err != nil {
 			var missing *cjverr.ToolchainNotInstalledError
 			if !errors.As(err, &missing) {
 				return err
@@ -190,20 +239,22 @@ func ensureTargets(ctx context.Context, tcInput, tcDir string, settings *config.
 		return nil
 	}
 
-	installFunc := autoInstallTargetsFunc(sink)
 	autoInstall, err := shouldAutoInstall(ctx, settings)
 	if err != nil {
 		return err
 	}
-	if !autoInstall || installFunc == nil {
+	if !autoInstall {
 		return &cjverr.ToolchainNotInstalledError{Name: missingNames[0]}
 	}
 
-	subject := strings.Join(missingNames, ", ")
-	sink.Report(progress.Event{Kind: progress.AutoInstalling, Subject: subject})
-	if installErr := installFunc(ctx, tcInput, missingTargets); installErr != nil {
-		sink.Report(progress.Event{Kind: progress.AutoInstallFailed, Subject: subject, Err: installErr})
-		return &cjverr.ToolchainNotInstalledError{Name: missingNames[0], Cause: installErr}
+	err = runAutoInstall(ctx, sink, strings.Join(missingNames, ", "), func(ctx context.Context) error {
+		if AutoInstallFunc != nil {
+			return AutoInstallFunc(ctx, tcInput, missingTargets)
+		}
+		return lifecycle.InstallTargetsForToolchain(ctx, tcInput, missingTargets, lifecycle.Options{Progress: sink})
+	})
+	if err != nil {
+		return &cjverr.ToolchainNotInstalledError{Name: missingNames[0], Cause: err}
 	}
 
 	for _, target := range missingTargets {
@@ -212,40 +263,6 @@ func ensureTargets(ctx context.Context, tcInput, tcDir string, settings *config.
 		}
 	}
 	return nil
-}
-
-func shouldAutoInstall(ctx context.Context, settings *config.Settings) (bool, error) {
-	if enabled, ok := ctx.Value(autoInstallKey{}).(bool); ok {
-		return enabled, nil
-	}
-	return config.ResolveAutoInstall(settings != nil && settings.AutoInstall)
-}
-
-func autoInstallFunc(sink progress.Sink) func(context.Context, string, []string) error {
-	if AutoInstallFunc != nil {
-		return AutoInstallFunc
-	}
-	return func(ctx context.Context, input string, targets []string) error {
-		return lifecycle.Install(ctx, lifecycle.InstallRequest{Toolchain: input, Targets: targets}, lifecycle.Options{Progress: sink})
-	}
-}
-
-func autoInstallTargetsFunc(sink progress.Sink) func(context.Context, string, []string) error {
-	if AutoInstallFunc != nil {
-		return AutoInstallFunc
-	}
-	return func(ctx context.Context, input string, targets []string) error {
-		return lifecycle.InstallTargetsForToolchain(ctx, input, targets, lifecycle.Options{Progress: sink})
-	}
-}
-
-func autoInstallComponentsFunc(sink progress.Sink) func(context.Context, string, []string) error {
-	if AutoInstallComponentsFunc != nil {
-		return AutoInstallComponentsFunc
-	}
-	return func(ctx context.Context, input string, components []string) error {
-		return lifecycle.InstallComponentsForToolchain(ctx, input, components, lifecycle.Options{Progress: sink})
-	}
 }
 
 func ensureComponents(ctx context.Context, tcInput, tcDir string, settings *config.Settings, components []string, sink progress.Sink) error {
@@ -273,22 +290,24 @@ func ensureComponents(ctx context.Context, tcInput, tcDir string, settings *conf
 		asStrings[i] = string(n)
 	}
 
-	installComponentsFunc := autoInstallComponentsFunc(sink)
 	autoInstall, err := shouldAutoInstall(ctx, settings)
 	if err != nil {
 		return err
 	}
-	if !autoInstall || installComponentsFunc == nil {
+	if !autoInstall {
 		return &cjverr.ComponentNotInstalledError{
 			Toolchain: filepath.Base(tcDir),
 			Component: asStrings[0],
 		}
 	}
 
-	subject := strings.Join(asStrings, ", ")
-	sink.Report(progress.Event{Kind: progress.AutoInstalling, Subject: subject})
-	if err := installComponentsFunc(ctx, tcInput, asStrings); err != nil {
-		sink.Report(progress.Event{Kind: progress.AutoInstallFailed, Subject: subject, Err: err})
+	err = runAutoInstall(ctx, sink, strings.Join(asStrings, ", "), func(ctx context.Context) error {
+		if AutoInstallComponentsFunc != nil {
+			return AutoInstallComponentsFunc(ctx, tcInput, asStrings)
+		}
+		return lifecycle.InstallComponentsForToolchain(ctx, tcInput, asStrings, lifecycle.Options{Progress: sink})
+	})
+	if err != nil {
 		return &cjverr.ComponentNotInstalledError{
 			Toolchain: filepath.Base(tcDir),
 			Component: asStrings[0],

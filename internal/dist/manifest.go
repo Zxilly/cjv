@@ -11,6 +11,7 @@ import (
 
 	"github.com/Zxilly/cjv/internal/cjverr"
 	"github.com/Zxilly/cjv/internal/toolchain"
+	goversion "github.com/hashicorp/go-version"
 )
 
 type DownloadInfo struct {
@@ -30,7 +31,7 @@ type ComponentInfo struct {
 
 // ComponentSet holds the component download links for a single version: the
 // main docs and stdx-docs archives (one each), plus the stdx binaries keyed by
-// archive platform token (e.g. "linux-x64", "ohos-aarch64").
+// archive platform token (e.g. "linux-x64", "ohos-aarch64", "wasm32-wasi").
 type ComponentSet struct {
 	Docs     *ComponentInfo           `json:"docs,omitempty"`
 	StdxDocs *ComponentInfo           `json:"stdx-docs,omitempty"`
@@ -48,18 +49,98 @@ type Manifest struct {
 		LTS     ChannelInfo  `json:"lts"`
 		STS     ChannelInfo  `json:"sts"`
 		Nightly *ChannelInfo `json:"nightly,omitempty"`
+		CJCJ    *ChannelInfo `json:"cjcj,omitempty"`
 	} `json:"channels"`
 }
 
 // ErrManifestChannelMissing reports a channel absent from a parsed manifest.
 var ErrManifestChannelMissing = errors.New("manifest channel is missing")
 
+// channelMinVersion returns the minimum supported semver for channel, or ""
+// when all published versions are accepted.
+func channelMinVersion(ch toolchain.Channel) string {
+	if spec, ok := ch.Spec(); ok {
+		return spec.MinVersion
+	}
+	return ""
+}
+
+func isStableVersion(v string) bool {
+	parsed, err := goversion.NewVersion(v)
+	return err == nil && parsed.Prerelease() == ""
+}
+
+// filterMinVersion drops any version entries (and matching component sets)
+// older than minVer, recomputing Latest from the surviving versions only when
+// the declared Latest itself was below minVer.
+func filterMinVersion(info *ChannelInfo, minVer string) {
+	if info == nil || minVer == "" {
+		return
+	}
+	for v := range info.Versions {
+		if toolchain.CompareVersions(v, minVer) < 0 {
+			delete(info.Versions, v)
+		}
+	}
+	for v := range info.Components {
+		if toolchain.CompareVersions(v, minVer) < 0 {
+			delete(info.Components, v)
+		}
+	}
+	if info.Latest == "" || toolchain.CompareVersions(info.Latest, minVer) >= 0 {
+		return
+	}
+	if len(info.Versions) == 0 {
+		info.Latest = ""
+		return
+	}
+	surviving := make([]string, 0, len(info.Versions))
+	for v := range info.Versions {
+		surviving = append(surviving, v)
+	}
+	sortVersionsDesc(surviving)
+	for _, v := range surviving {
+		if isStableVersion(v) {
+			info.Latest = v
+			return
+		}
+	}
+	info.Latest = surviving[0]
+}
+
+func stdxPlatformFallback(platform string) string {
+	switch platform {
+	case "mac-aarch64":
+		return "darwin-arm64"
+	case "darwin-arm64":
+		return "mac-aarch64"
+	case "mac-x64":
+		return "darwin-x64"
+	case "darwin-x64":
+		return "mac-x64"
+	case "linux-aarch64":
+		return "linux-arm64"
+	case "linux-arm64":
+		return "linux-aarch64"
+	case "windows-x64":
+		return "win32-x64"
+	case "win32-x64":
+		return "windows-x64"
+	case "wasm32-wasi":
+		return "wasm"
+	case "wasm":
+		return "wasm32-wasi"
+	default:
+		return ""
+	}
+}
+
 func ParseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("failed to parse manifest: %w", err)
 	}
-	if err := m.validate(); err != nil {
+	if err := m.normalizeAndValidate(); err != nil {
 		return nil, err
 	}
 	return &m, nil
@@ -71,6 +152,11 @@ func ParseChannelManifest(data []byte, channel toolchain.Channel) (*ChannelInfo,
 	if err := json.Unmarshal(data, &info); err != nil {
 		return nil, fmt.Errorf("failed to parse %s manifest: %w", channel, err)
 	}
+	hadVersions := len(info.Versions) > 0
+	filterMinVersion(&info, channelMinVersion(channel))
+	if hadVersions && len(info.Versions) == 0 {
+		return nil, fmt.Errorf("channel %s: %w", channel, ErrManifestChannelMissing)
+	}
 	if err := validateChannel(channel, info); err != nil {
 		return nil, err
 	}
@@ -78,6 +164,13 @@ func ParseChannelManifest(data []byte, channel toolchain.Channel) (*ChannelInfo,
 }
 
 func (m *Manifest) GetDownloadInfo(channel toolchain.Channel, version, tuple string) (*DownloadInfo, error) {
+	if minVer := channelMinVersion(channel); minVer != "" && !channel.SupportsVersion(version) {
+		return nil, &cjverr.UnsupportedChannelVersionError{
+			Channel:    channel.String(),
+			Version:    version,
+			MinVersion: minVer,
+		}
+	}
 	ch, err := m.getChannel(channel)
 	if err != nil {
 		return nil, err
@@ -98,10 +191,16 @@ func (m *Manifest) GetDownloadInfo(channel toolchain.Channel, version, tuple str
 
 // ComponentDownload returns the download link for a component archive. comp is
 // the component name ("stdx", "docs", "stdx-docs"); stdxPlatform is the stdx
-// archive platform token (e.g. "linux-x64") and is consulted only for stdx.
-// It returns ComponentNotPublishedError when the manifest carries no link for
-// the requested version / component / platform.
+// archive platform token (e.g. "linux-x64") and is consulted only for stdx,
+// with bidirectional mac-* <-> darwin-* fallback for macOS artifacts.
 func (m *Manifest) ComponentDownload(channel toolchain.Channel, version, comp, stdxPlatform string) (*ComponentInfo, error) {
+	if minVer := channelMinVersion(channel); minVer != "" && !channel.SupportsVersion(version) {
+		return nil, &cjverr.UnsupportedChannelVersionError{
+			Channel:    channel.String(),
+			Version:    version,
+			MinVersion: minVer,
+		}
+	}
 	ch, err := m.getChannel(channel)
 	if err != nil {
 		return nil, err
@@ -112,8 +211,13 @@ func (m *Manifest) ComponentDownload(channel toolchain.Channel, version, comp, s
 	}
 	switch comp {
 	case "stdx":
-		info, ok := set.Stdx[stdxPlatform]
-		if !ok {
+		info, found := set.Stdx[stdxPlatform]
+		if !found {
+			if alt := stdxPlatformFallback(stdxPlatform); alt != "" {
+				info, found = set.Stdx[alt]
+			}
+		}
+		if !found {
 			return nil, &cjverr.ComponentNotPublishedError{Component: comp, Version: version, Target: stdxPlatform}
 		}
 		return &info, nil
@@ -152,6 +256,8 @@ func (m *Manifest) HasChannel(channel toolchain.Channel) bool {
 		return true
 	case toolchain.Nightly:
 		return m.Channels.Nightly != nil
+	case toolchain.CJCJ:
+		return m.Channels.CJCJ != nil
 	default:
 		return false
 	}
@@ -169,9 +275,8 @@ func (m *Manifest) GetLatestVersion(channel toolchain.Channel) (string, error) {
 }
 
 // ListVersions returns the versions of the given channel, sorted descending by
-// semver (entries that fail to parse fall back to lexical order). When
-// tuple is non-empty, only versions that have a build for that key are
-// returned; the empty string disables platform filtering.
+// semver. When tuple is non-empty, only versions with a build for that key are
+// returned.
 func (m *Manifest) ListVersions(channel toolchain.Channel, tuple string) ([]string, error) {
 	ch, err := m.getChannel(channel)
 	if err != nil {
@@ -192,7 +297,7 @@ func (m *Manifest) ListVersions(channel toolchain.Channel, tuple string) ([]stri
 
 // VersionsByTuple returns a map from each observed target tuple in the
 // channel to the descending semver-sorted list of versions that ship a build
-// for it. Used by the --all-platforms listing mode.
+// for it.
 func (m *Manifest) VersionsByTuple(channel toolchain.Channel) (map[string][]string, error) {
 	ch, err := m.getChannel(channel)
 	if err != nil {
@@ -212,17 +317,23 @@ func (m *Manifest) VersionsByTuple(channel toolchain.Channel) (map[string][]stri
 
 func sortVersionsDesc(versions []string) {
 	sort.SliceStable(versions, func(i, j int) bool {
-		return toolchain.CompareVersions(versions[i], versions[j]) > 0
+		if cmp := toolchain.CompareVersions(versions[i], versions[j]); cmp != 0 {
+			return cmp > 0
+		}
+		return versions[i] > versions[j]
 	})
 }
 
-// FindVersionChannel searches for a version across channels (LTS first, then STS).
+// FindVersionChannel searches for a bare version across bare-version-eligible channels.
 func (m *Manifest) FindVersionChannel(version string) (toolchain.Channel, error) {
-	if _, ok := m.Channels.LTS.Versions[version]; ok {
-		return toolchain.LTS, nil
-	}
-	if _, ok := m.Channels.STS.Versions[version]; ok {
-		return toolchain.STS, nil
+	for _, ch := range toolchain.BareVersionChannels() {
+		info, err := m.getChannel(ch)
+		if err != nil {
+			continue
+		}
+		if _, ok := info.Versions[version]; ok {
+			return ch, nil
+		}
 	}
 	return toolchain.UnknownChannel, &cjverr.VersionNotFoundError{Version: version}
 }
@@ -238,12 +349,17 @@ func (m *Manifest) getChannel(ch toolchain.Channel) (*ChannelInfo, error) {
 			return nil, fmt.Errorf("channel %s: %w", ch, ErrManifestChannelMissing)
 		}
 		return m.Channels.Nightly, nil
+	case toolchain.CJCJ:
+		if m.Channels.CJCJ == nil {
+			return nil, fmt.Errorf("channel %s: %w", ch, ErrManifestChannelMissing)
+		}
+		return m.Channels.CJCJ, nil
 	default:
 		return nil, &cjverr.UnknownChannelError{Channel: ch.String()}
 	}
 }
 
-func (m *Manifest) validate() error {
+func (m *Manifest) normalizeAndValidate() error {
 	if err := validateChannel(toolchain.LTS, m.Channels.LTS); err != nil {
 		return err
 	}
@@ -251,7 +367,17 @@ func (m *Manifest) validate() error {
 		return err
 	}
 	if m.Channels.Nightly != nil {
+		filterMinVersion(m.Channels.Nightly, channelMinVersion(toolchain.Nightly))
 		if err := validateChannel(toolchain.Nightly, *m.Channels.Nightly); err != nil {
+			return err
+		}
+	}
+	if m.Channels.CJCJ != nil {
+		hadVersions := len(m.Channels.CJCJ.Versions) > 0
+		filterMinVersion(m.Channels.CJCJ, channelMinVersion(toolchain.CJCJ))
+		if hadVersions && len(m.Channels.CJCJ.Versions) == 0 {
+			m.Channels.CJCJ = nil
+		} else if err := validateChannel(toolchain.CJCJ, *m.Channels.CJCJ); err != nil {
 			return err
 		}
 	}

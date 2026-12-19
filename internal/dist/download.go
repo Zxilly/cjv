@@ -24,8 +24,124 @@ import (
 
 const maxProgressNameWidth = 48
 
-// cacheKey returns the cache file name for a download.
-// If sha256Hex is provided, it is used directly; otherwise sha256(url) is used.
+// Preparation owns shared downloads and private scratch for one installation.
+// Keep it open through publication: its lock excludes other installations and
+// purges, while the separate home lock can be released during network work.
+type Preparation struct {
+	directory string
+	lock      *os.File
+	scratch   []string
+	archives  map[string]bool // whether each owned download has a verified digest
+	complete  bool
+}
+
+// BeginPreparation acquires the installation lock beside the downloads
+// directory. A canceled wait leaves existing downloads and scratch untouched.
+func BeginPreparation(ctx context.Context, downloadsDir string) (*Preparation, error) {
+	if downloadsDir == "" {
+		return nil, fmt.Errorf("downloads directory is empty")
+	}
+	directory, err := filepath.Abs(downloadsDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(directory), 0o755); err != nil {
+		return nil, err
+	}
+	lock, err := fsops.LockFile(ctx, filepath.Join(filepath.Dir(directory), ".install.lock"))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		_ = lock.Close() //nolint:errcheck // preserve the directory error
+		return nil, err
+	}
+	return &Preparation{directory: directory, lock: lock, archives: make(map[string]bool)}, nil
+}
+
+// TempDir creates private scratch removed on Close regardless of the outcome.
+func (p *Preparation) TempDir(pattern string) (string, error) {
+	dir, err := os.MkdirTemp(p.directory, pattern)
+	if err != nil {
+		return "", err
+	}
+	p.scratch = append(p.scratch, dir)
+	return dir, nil
+}
+
+// Download retains a verified archive for retries until the entire operation
+// completes. Local user-supplied archives never enter this ownership set.
+func (p *Preparation) Download(ctx context.Context, url, sha256, displayName string, sink progress.Sink) (string, error) {
+	archive, err := downloadPersistent(ctx, filepath.Join(filepath.Dir(p.directory), "cache"), p.directory, url, sha256, displayName, sink)
+	if err != nil {
+		return "", err
+	}
+	p.archives[archive] = sha256 != ""
+	return archive, nil
+}
+
+// RejectArchive propagates a preparation failure and discards an owned download
+// without a digest so a corrected response at the same URL can be fetched next
+// time. Local inputs and digest-verified downloads are retained, as are
+// downloads whose preparation was only canceled.
+func (p *Preparation) RejectArchive(archive string, cause error) error {
+	verified, owned := p.archives[archive]
+	if cause == nil || !owned || verified || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
+		return cause
+	}
+	if err := CleanupDownload(archive); err != nil {
+		return errors.Join(cause, fmt.Errorf("discard rejected download: %w", err))
+	}
+	delete(p.archives, archive)
+	return cause
+}
+
+// Complete marks successful publication. Close will now discard the downloads;
+// without Complete, verified archives and resumable partials remain for retry.
+func (p *Preparation) Complete() { p.complete = true }
+
+// Close removes private scratch and releases the installation lock last.
+// It is safe to call more than once.
+func (p *Preparation) Close() error {
+	if p == nil || p.lock == nil {
+		return nil
+	}
+	var errs []error
+	for _, dir := range p.scratch {
+		errs = append(errs, removeScratchDir(p.directory, dir))
+	}
+	if p.complete {
+		for archive := range p.archives {
+			errs = append(errs, CleanupDownload(archive))
+		}
+	}
+	errs = append(errs, p.lock.Close())
+	p.lock = nil
+	return errors.Join(errs...)
+}
+
+func removeScratchDir(parent, dir string) error {
+	if filepath.Dir(dir) != parent {
+		return nil
+	}
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fsops.Retry(func() error {
+			if rmErr := os.Remove(dir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return rmErr
+			}
+			return nil
+		})
+	}
+	return fsops.RemoveAllRetry(dir)
+}
+
 func cacheKey(url, sha256Hex string) string {
 	if sha256Hex != "" {
 		return sha256Hex
@@ -34,20 +150,9 @@ func cacheKey(url, sha256Hex string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// DownloadCached stages url under cacheDir as a hash-keyed file and returns
-// its path. cacheDir is a *transient* staging area, not a persistent cache:
-// callers are expected to consume the returned file (typically by extracting
-// an archive) and then drop it via os.Remove on the success path. Files left
-// behind from a crashed earlier run are reused if their content still
-// verifies, so repeated install attempts after an interruption do not
-// re-download. Transfer progress is reported to sink; nil reports nothing.
-func DownloadCached(ctx context.Context, url, sha256Hex, cacheDir string, sink progress.Sink) (string, error) {
-	return DownloadCachedWithName(ctx, url, sha256Hex, cacheDir, "", sink)
-}
-
-// DownloadCachedWithName is like DownloadCached, but displayName labels the
-// transfer in progress events. The staged filename remains hash-keyed.
-func DownloadCachedWithName(ctx context.Context, url, sha256Hex, cacheDir, displayName string, sink progress.Sink) (string, error) {
+// DownloadCached stages url under cacheDir as a hash-keyed file and returns its
+// path. displayName labels the transfer in progress events when non-empty.
+func DownloadCached(ctx context.Context, url, sha256Hex, cacheDir, displayName string, sink progress.Sink) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -63,8 +168,6 @@ func DownloadCachedWithName(ctx context.Context, url, sha256Hex, cacheDir, displ
 	if err := os.MkdirAll(cacheDir+".locks", 0o755); err != nil {
 		return "", err
 	}
-	// Keep lock inodes outside the purged staging directory. Never unlink a
-	// lock file: another process may already be waiting on the same inode.
 	lock, err := fsops.LockFile(ctx, filepath.Join(cacheDir+".locks", key))
 	if err != nil {
 		return "", err
@@ -96,8 +199,6 @@ func DownloadCachedWithName(ctx context.Context, url, sha256Hex, cacheDir, displ
 		}
 	}
 	if Offline(ctx) {
-		// An offline miss says nothing about an existing partial download's
-		// validity. Preserve it so the next online attempt can resume.
 		return "", &cjverr.OfflineCacheMissError{Kind: "artifact", URL: redactURL(url)}
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
@@ -114,9 +215,6 @@ func DownloadCachedWithName(ctx context.Context, url, sha256Hex, cacheDir, displ
 	}
 
 	err = retryTransfer(ctx, func() error {
-		// Without a digest or a persisted entity validator, the URL may refer
-		// to a different artifact on the next attempt. Never splice its suffix
-		// onto an unverified prefix from the previous response.
 		if sha256Hex == "" {
 			if err := os.Truncate(partialPath, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return &nonRetriableError{err: err}
@@ -171,10 +269,6 @@ func fitProgressLabel(name string) string {
 	return string(runes[:maxProgressNameWidth-3]) + "..."
 }
 
-// tryReuseStaged checks for a leftover staged file from a prior run. Returns
-// (true, nil) if the file passes verification and can be reused as-is,
-// (false, nil) if no usable file is present (callers should download fresh),
-// or (false, err) on a fatal verification problem the caller cannot recover.
 func tryReuseStaged(ctx context.Context, stagedPath, sha256Hex string) (bool, error) {
 	if _, err := os.Stat(stagedPath); err != nil {
 		return false, nil
@@ -209,8 +303,6 @@ func removeLegacyPartial(path string) error {
 	return nil
 }
 
-// verifyChecksum compares the hash digest against the expected hex string.
-// Returns a ChecksumMismatchError on mismatch, nil on match or if expected is empty.
 func verifyChecksum(hasher hash.Hash, expected string) error {
 	if expected == "" {
 		return nil
@@ -222,29 +314,14 @@ func verifyChecksum(hasher hash.Hash, expected string) error {
 	return nil
 }
 
-// CleanupDownload removes a staged download once its archive has been
-// extracted, keeping cacheDir empty in steady state. Failures
-// during install must NOT call this: leaving the file on disk lets the next
-// run reuse it instead of re-downloading.
+// CleanupDownload removes a staged download once its archive has been extracted.
 func CleanupDownload(stagedPath string) error {
 	return fsops.RemoveAllRetry(stagedPath)
 }
 
-// VerifyArchive validates a local archive file the same way a freshly downloaded
-// one is checked: against sha256Hex when non-empty, otherwise that it is a
-// non-empty file carrying a recognized archive magic header. It lets the
-// `toolchain link` local-archive path vet a user-supplied file before extracting
-// it, without moving it through the download cache.
-func VerifyArchive(path, sha256Hex string) error {
-	return verifyStagedFile(path, strings.ToLower(sha256Hex))
-}
-
-func verifyStagedFile(path, sha256Hex string) error {
-	return verifyStagedFileContext(context.Background(), path, sha256Hex)
-}
-
-// VerifyArchiveContext validates a local archive while honoring cancellation
-// during potentially long checksum reads.
+// VerifyArchiveContext validates a local archive against sha256Hex when
+// non-empty, or checks that it carries a recognized archive magic header while
+// honoring cancellation.
 func VerifyArchiveContext(ctx context.Context, path, sha256Hex string) error {
 	return verifyStagedFileContext(ctx, path, strings.ToLower(sha256Hex))
 }
@@ -254,9 +331,6 @@ func verifyStagedFileContext(ctx context.Context, path, sha256Hex string) error 
 		return err
 	}
 	if sha256Hex == "" {
-		// No checksum was published for this artifact. Verify the staged
-		// file is non-empty and has a valid archive magic header to catch
-		// corrupt or truncated downloads.
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
@@ -283,9 +357,6 @@ func verifyStagedFileContext(ctx context.Context, path, sha256Hex string) error 
 }
 
 // DownloadFile downloads url to dest, optionally verifying the SHA256 checksum.
-// An empty sha256Hex skips digest verification for artifacts without a hash.
-// Retries on transient failures. Transfer progress is reported to sink; nil
-// reports nothing.
 func DownloadFile(ctx context.Context, url, dest, sha256Hex string, sink progress.Sink) error {
 	return retryTransfer(ctx, func() error {
 		tmpPath, err := newDownloadTempPath(dest)
@@ -302,7 +373,6 @@ func DownloadFile(ctx context.Context, url, dest, sha256Hex string, sink progres
 		}
 
 		cleanupDownloadTemp(tmpPath)
-
 		return err
 	})
 }
@@ -341,7 +411,6 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 	client := HTTPClient()
 	displayName = downloadDisplayName(url, displayName)
 
-	// Check for existing partial file for resume.
 	var existingSize int64
 	if info, err := os.Stat(tmpPath); err == nil {
 		existingSize = info.Size()
@@ -362,7 +431,6 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 	}
 	defer resp.Body.Close() //nolint:errcheck // best-effort cleanup
 
-	// Determine whether to resume or start fresh.
 	var f *os.File
 	resumed := false
 	var rangeEnd, rangeTotal int64
@@ -381,12 +449,7 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 	case http.StatusOK:
 		existingSize = 0
 	case http.StatusRequestedRangeNotSatisfiable:
-		// Range not satisfiable — discard partial and start over.
 		cleanupDownloadTemp(tmpPath)
-		// Verify the partial file was actually removed. If it still exists
-		// (e.g. file locked on Windows), we must not continue — the stale
-		// content could produce a corrupt file that artifacts without a
-		// published SHA256 checksum would silently accept.
 		if _, statErr := os.Stat(tmpPath); statErr == nil {
 			return fmt.Errorf("cannot resume download: failed to remove stale partial file %s", tmpPath)
 		}
@@ -395,16 +458,9 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 		return transferResponseError(resp, url)
 	}
 
-	// For SHA256 verification we need to hash the *complete* file, including
-	// the already-downloaded portion when resuming. This is only done when
-	// sha256Hex is non-empty; artifacts without a digest skip verification so
-	// the hasher starts empty and verifyChecksum returns nil for them.
 	hasher := sha256.New()
 
 	if resumed && sha256Hex != "" {
-		// Hash the existing partial content BEFORE opening the file for
-		// append, to avoid a sharing violation on Windows where opening
-		// the same file with incompatible modes (O_WRONLY + O_RDONLY) fails.
 		existing, err := os.Open(tmpPath)
 		if err != nil {
 			return fmt.Errorf("open partial for hashing: %w", err)
@@ -416,7 +472,6 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 		existing.Close() //nolint:errcheck
 	}
 
-	// Now open the file for writing.
 	if resumed {
 		f, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
@@ -428,9 +483,13 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 			return fmt.Errorf("create temp file: %w", err)
 		}
 	}
-	defer f.Close() //nolint:errcheck // best-effort
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 
-	// The expected size lets the adapter draw a bar; -1 means unknown.
 	var totalSize int64 = -1
 	if resp.ContentLength > 0 {
 		totalSize = resp.ContentLength + existingSize
@@ -449,13 +508,11 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 	if resumed {
 		expected := rangeEnd - existingSize + 1
 		if written > expected {
-			// Bytes outside the advertised range cannot be used for another resume.
+			closed = true
 			_ = f.Close()
 			cleanupDownloadTemp(tmpPath)
 			err = fmt.Errorf("resume body exceeds Content-Range")
 		} else if written < expected || rangeTotal >= 0 && existingSize+written < rangeTotal {
-			// Some servers limit each range response. Keep the verified prefix and
-			// request the remaining bytes before checking the complete-file hash.
 			err = io.ErrUnexpectedEOF
 		}
 		if err != nil {
@@ -463,16 +520,20 @@ func downloadOnce(ctx context.Context, url, tmpPath, displayName, sha256Hex stri
 			return fmt.Errorf("incomplete resume response for %s: %w", redactURL(url), err)
 		}
 	}
-	sink.Report(progress.Event{Kind: progress.DownloadFinished})
-
+	closed = true
+	if closeErr := f.Close(); closeErr != nil {
+		sink.Report(progress.Event{Kind: progress.DownloadFinished, Err: closeErr})
+		return fmt.Errorf("close download file: %w", closeErr)
+	}
 	if err := verifyChecksum(hasher, sha256Hex); err != nil {
+		sink.Report(progress.Event{Kind: progress.DownloadFinished, Err: err})
 		return &nonRetriableError{err: err}
 	}
 
+	sink.Report(progress.Event{Kind: progress.DownloadFinished})
 	return nil
 }
 
-// advancingReader reports every chunk read from r as a DownloadAdvanced event.
 type advancingReader struct {
 	r    io.Reader
 	sink progress.Sink
@@ -523,9 +584,6 @@ func parseContentRange(header string, expectedStart int64) (end, total int64, er
 	return end, total, nil
 }
 
-// verifyArchiveMagic checks that path starts with a recognized archive header
-// (zip PK\x03\x04 or gzip \x1f\x8b). This catches truncated or corrupt
-// downloads for nightly builds that lack SHA256 checksums.
 func verifyArchiveMagic(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -542,11 +600,9 @@ func verifyArchiveMagic(path string) error {
 		return fmt.Errorf("file too small to be a valid archive")
 	}
 
-	// zip: PK\x03\x04
 	if magic[0] == 0x50 && magic[1] == 0x4B && n >= 4 && magic[2] == 0x03 && magic[3] == 0x04 {
 		return nil
 	}
-	// gzip: \x1f\x8b
 	if magic[0] == 0x1f && magic[1] == 0x8b {
 		return nil
 	}

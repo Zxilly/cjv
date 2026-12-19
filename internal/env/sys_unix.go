@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package env
 
@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// processName returns the name of the process with the given PID.
 func processName(pid int) (string, error) {
 	out, err := exec.Command("ps", "-p", fmt.Sprintf("%d", pid), "-o", "comm=").Output()
 	if err != nil {
@@ -20,3 +19,5 @@ func processName(pid int) (string, error) {
 	}
 	return name, nil
 }
+
+func applyPlatformVars(_ map[string]string, _ []string) {}
