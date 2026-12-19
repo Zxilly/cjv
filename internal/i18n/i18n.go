@@ -4,6 +4,7 @@
 package i18n
 
 import (
+	"embed"
 	"os"
 	"sync"
 
@@ -12,6 +13,9 @@ import (
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 	"golang.org/x/text/language"
 )
+
+//go:embed locales/*.toml
+var localeFS embed.FS
 
 var (
 	localizer   *i18n.Localizer

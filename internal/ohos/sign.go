@@ -22,6 +22,11 @@ import (
 // Like Harmonybrew's rustup hook, ET_REL objects and existing signatures are
 // left alone. Presence of .codesign is not cryptographic verification.
 func PrepareTree(ctx context.Context, root string) error {
+	return SignDirectory(ctx, root)
+}
+
+// SignDirectory signs unsigned ELF executables and shared libraries under root.
+func SignDirectory(ctx context.Context, root string) error {
 	return prepareTree(ctx, root, signBinary)
 }
 

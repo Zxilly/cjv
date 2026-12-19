@@ -1,22 +1,75 @@
 // Package target names platforms. It parses and normalizes host tuples
-// (linux-x64, win32-x64, ...) and target variants (<host>-ohos), maps them to
-// SDK and stdx artifacts, and lists the host platforms cjv supports
-// (catalog.go).
+// (linux-x64, win32-x64, ...) and target variants (<host>-ohos, <host>-wasm),
+// maps them to SDK and stdx artifacts, and lists the host platforms cjv
+// supports.
 package target
+
+//go:generate go run ../../scripts/gen-platform-surfaces.go
 
 import (
 	"fmt"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/Zxilly/cjv/internal/cjverr"
 )
 
+// HostPlatform is a (GOOS, GOARCH) pair cjv ships a host binary for.
+type HostPlatform struct {
+	GOOS   string
+	GOARCH string
+}
+
+type hostEntry struct {
+	goos   string
+	goarch string
+	parts  TupleParts
+}
+
 var (
+	hostCatalog = []hostEntry{
+		{goos: "windows", goarch: "amd64", parts: TupleParts{Host: "win32-x64", StdxOS: "windows", StdxArch: "x64"}},
+		{goos: "darwin", goarch: "arm64", parts: TupleParts{Host: "darwin-arm64", StdxOS: "mac", StdxArch: "aarch64"}},
+		{goos: "darwin", goarch: "amd64", parts: TupleParts{Host: "darwin-x64", StdxOS: "mac", StdxArch: "x64"}},
+		{goos: "linux", goarch: "arm64", parts: TupleParts{Host: "linux-arm64", StdxOS: "linux", StdxArch: "aarch64"}},
+		{goos: "linux", goarch: "amd64", parts: TupleParts{Host: "linux-x64", StdxOS: "linux", StdxArch: "x64"}},
+		{goos: "openharmony", goarch: "arm64", parts: TupleParts{Host: "ohos-arm64", StdxOS: "ohos", StdxArch: "aarch64"}},
+		{goos: "openharmony", goarch: "amd64", parts: TupleParts{Host: "ohos-x64", StdxOS: "ohos", StdxArch: "x64"}},
+	}
+
+	hostByGo    = make(map[string]TupleParts, len(hostCatalog))
+	hostByTuple = make(map[string]TupleParts, len(hostCatalog))
+
 	targetRE            = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	stdxArchByEnvSuffix = map[string]string{"aarch64": "aarch64", "arm64": "aarch64", "x64": "x64", "arm32": "arm32"}
 )
+
+func init() {
+	for _, entry := range hostCatalog {
+		hostByGo[entry.goos+"-"+entry.goarch] = entry.parts
+		hostByTuple[entry.parts.Host] = entry.parts
+	}
+}
+
+// SupportedHostPlatforms returns the (GOOS, GOARCH) pairs cjv builds host
+// binaries for, sorted for determinism. This is the single source of truth for
+// the shipped platform set; generated release/web surfaces and the sync tests
+// flow from this catalogue.
+func SupportedHostPlatforms() []HostPlatform {
+	out := make([]HostPlatform, 0, len(hostCatalog))
+	for _, entry := range hostCatalog {
+		out = append(out, HostPlatform{GOOS: entry.goos, GOARCH: entry.goarch})
+	}
+	slices.SortFunc(out, func(a, b HostPlatform) int {
+		if a.GOOS != b.GOOS {
+			return strings.Compare(a.GOOS, b.GOOS)
+		}
+		return strings.Compare(a.GOARCH, b.GOARCH)
+	})
+	return out
+}
 
 // TupleParts decomposes a target tuple into its host portion plus an optional
 // cross-compile target suffix and the stdx archive platform token.
@@ -54,7 +107,7 @@ func (id Identity) IsTargetVariant() bool {
 }
 
 // StdxPlatform returns the cangjie_stdx archive platform token for this target.
-// Host SDKs use the host nightly OS/arch token; target variants use the target
+// Host SDKs use the host OS/arch token; target variants use the target
 // environment suffix (with an aarch64 default when no arch suffix is present).
 func (id Identity) StdxPlatform() (string, error) {
 	if id.parts.Environment == "" {
@@ -80,8 +133,8 @@ func (id Identity) WithEnvironment(environment string) (Identity, error) {
 }
 
 // Normalize canonicalises a single environment value (the trailing component
-// of a target tuple, e.g. "ohos", "gnu", "musl") to the manifest's expected
-// lowercase-with-dashes form. An empty input returns "" with no error.
+// of a target tuple, e.g. "ohos", "wasm", "gnu", "musl") to the manifest's
+// expected lowercase-with-dashes form. An empty input returns "" with no error.
 func Normalize(input string) (string, error) {
 	normalized := strings.ToLower(strings.TrimSpace(input))
 	normalized = strings.ReplaceAll(normalized, "_", "-")
@@ -178,14 +231,11 @@ func CurrentTargetTuple(defaultHost, environment string) (string, error) {
 // ParseTuple splits a target tuple into its host portion and optional target
 // suffix. The result also carries the stdx archive platform token.
 func ParseTuple(tuple string) (TupleParts, error) {
-	for _, host := range hostTuples {
+	for _, entry := range hostCatalog {
+		host := entry.parts.Host
 		if tuple == host || strings.HasPrefix(tuple, host+"-") {
-			parts, ok := hostByHostTuple(host)
-			if !ok {
-				break
-			}
-			parts.Environment = strings.TrimPrefix(tuple, host)
-			parts.Environment = strings.TrimPrefix(parts.Environment, "-")
+			parts := hostByTuple[host]
+			parts.Environment = strings.TrimPrefix(strings.TrimPrefix(tuple, host), "-")
 			if tuple != host {
 				if parts.Environment == "" || !targetRE.MatchString(parts.Environment) {
 					return TupleParts{}, fmt.Errorf("invalid target suffix in target tuple: %s", tuple)
@@ -198,11 +248,11 @@ func ParseTuple(tuple string) (TupleParts, error) {
 }
 
 // SplitVariantSuffix peels a trailing target tuple off a version-like string
-// (e.g. "1.0.5-linux-x64-ohos" → ("1.0.5", "linux-x64-ohos")). It returns the
+// (e.g. "1.0.5-linux-x64-ohos" -> ("1.0.5", "linux-x64-ohos")). It returns the
 // original input and an empty tuple when no recognised suffix is present.
 func SplitVariantSuffix(versionWithMaybeTuple string) (version, tuple string) {
-	for _, host := range hostTuples {
-		marker := "-" + host
+	for _, entry := range hostCatalog {
+		marker := "-" + entry.parts.Host
 		if i := strings.LastIndex(versionWithMaybeTuple, marker); i >= 0 {
 			candidate := versionWithMaybeTuple[i+1:]
 			if _, err := ParseTuple(candidate); err == nil {
@@ -213,19 +263,17 @@ func SplitVariantSuffix(versionWithMaybeTuple string) (version, tuple string) {
 	return versionWithMaybeTuple, ""
 }
 
-func hostByHostTuple(host string) (TupleParts, bool) {
-	parts, ok := hostByTuple[host]
-	return parts, ok
-}
-
 // StdxPlatformForEnvironment maps a cross-compile target environment (the
-// trailing suffix of a target tuple, e.g. "ohos", "ohos-x64", "ios-simulator-x64")
-// to the stdx archive platform token "{os}-{arch}". Environments with no
-// recognised trailing arch default to aarch64.
+// trailing suffix of a target tuple, e.g. "ohos", "ohos-x64", "wasm") to the
+// stdx archive platform token "{os}-{arch}". Environments with no recognised
+// trailing arch default to aarch64.
 func StdxPlatformForEnvironment(environment string) (string, error) {
 	env := strings.ToLower(strings.TrimSpace(environment))
-	if env == "" {
+	switch env {
+	case "":
 		return "", fmt.Errorf("stdx target environment cannot be empty")
+	case "wasm", "wasm32-wasi":
+		return "wasm32-wasi", nil
 	}
 	osPart, arch := env, "aarch64"
 	if i := strings.LastIndex(env, "-"); i >= 0 {

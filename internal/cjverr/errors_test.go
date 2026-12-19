@@ -1,10 +1,16 @@
 package cjverr
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"testing"
 
 	"github.com/Zxilly/cjv/internal/i18n"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Tests that all Error() methods produce proper human-readable messages.
@@ -77,6 +83,11 @@ func TestAllErrorTypes_ProduceReadableMessages(t *testing.T) {
 			[]string{"beta"},
 		},
 		{
+			"UnsupportedChannelVersion",
+			&UnsupportedChannelVersionError{Channel: "cjcj", Version: "0.0.1", MinVersion: "0.0.2"},
+			[]string{"cjcj", "0.0.1", "0.0.2"},
+		},
+		{
 			"UnknownComponent",
 			&UnknownComponentError{Name: "extra-docs"},
 			[]string{"extra-docs"},
@@ -138,4 +149,58 @@ func TestDocsTopicNotFoundWithoutMissingComponentOmitsInstallHint(t *testing.T) 
 
 	assert.Contains(t, msg, "missing")
 	assert.NotContains(t, msg, "component add")
+}
+
+func TestMissingComponentRetainsWrappedCause(t *testing.T) {
+	cause := fmt.Errorf("install docs: %w", context.Canceled)
+	err := &ComponentNotInstalledError{Toolchain: "lts", Component: "docs", Cause: cause}
+	require.ErrorIs(t, err, context.Canceled)
+	info := Describe(fmt.Errorf("resolve environment: %w", err))
+	assert.Equal(t, ErrorCodeComponentNotInstalled, info.Code)
+	assert.Equal(t, "lts", info.Details["toolchain"])
+	assert.Equal(t, "docs", info.Details["component"])
+	assert.Equal(t, ErrorCodeCanceled, info.Details["cause"].(ErrorInfo).Code)
+	assert.Contains(t, info.Message, cause.Error())
+	assert.NotContains(t, (&ComponentNotInstalledError{}).Details(), "cause")
+	assert.NotContains(t, (&ToolchainNotInstalledError{}).Details(), "cause")
+}
+
+func TestOfflineErrorsRedactCredentialsInMessageAndDetails(t *testing.T) {
+	rawURL := "https://user:secret@example.invalid/sdk.zip"
+	missing := &OfflineCacheMissError{Kind: "artifact", URL: rawURL}
+	require.ErrorIs(t, missing, fs.ErrNotExist)
+	for _, err := range []error{missing, &NetworkDisabledError{URL: rawURL}} {
+		data, encodeErr := json.Marshal(Describe(err))
+		require.NoError(t, encodeErr)
+		assert.NotContains(t, string(data), "secret")
+		assert.Contains(t, string(data), "example.invalid")
+	}
+}
+
+func TestUpdateFinalizationAndUnsupportedChannelVersionDescribe(t *testing.T) {
+	i18n.Init("en")
+	underlying := errors.New("permission denied")
+	finErr := &UpdateFinalizationError{
+		Summary: "Updated to 1.1.0",
+		Version: "1.1.0",
+		Updated: true,
+		Status:  "updated",
+		Err:     underlying,
+	}
+	require.ErrorIs(t, finErr, underlying)
+	assert.Contains(t, finErr.Error(), "Updated to 1.1.0")
+	assert.Contains(t, finErr.Error(), "permission denied")
+	finInfo := Describe(finErr)
+	assert.Equal(t, ErrorCodeSelfUpdateFinalizationFailed, finInfo.Code)
+	assert.Equal(t, "1.1.0", finInfo.Details["version"])
+	assert.Equal(t, true, finInfo.Details["updated"])
+	assert.Equal(t, "updated", finInfo.Details["status"])
+	assert.Equal(t, "proxy-refresh", finInfo.Details["phase"])
+
+	verErr := &UnsupportedChannelVersionError{Channel: "cjcj", Version: "0.0.1", MinVersion: "0.0.2"}
+	verInfo := Describe(verErr)
+	assert.Equal(t, ErrorCodeUnsupportedChannelVersion, verInfo.Code)
+	assert.Equal(t, "cjcj", verInfo.Details["channel"])
+	assert.Equal(t, "0.0.1", verInfo.Details["version"])
+	assert.Equal(t, "0.0.2", verInfo.Details["min_version"])
 }

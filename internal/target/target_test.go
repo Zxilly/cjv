@@ -16,6 +16,7 @@ func TestNormalize(t *testing.T) {
 		{"  OHOS_arm32  ", "ohos-arm32"},
 		{"Android", "android"},
 		{"ios", "ios"},
+		{"WASM", "wasm"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
@@ -34,9 +35,9 @@ func TestNormalizeRejectsInvalidTargets(t *testing.T) {
 }
 
 func TestNormalizeListSplitsCommaSeparatedTargets(t *testing.T) {
-	got, err := NormalizeList([]string{"ohos, android", "OHOS_arm32"})
+	got, err := NormalizeList([]string{"ohos, android", "OHOS_arm32", "wasm"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"ohos", "android", "ohos-arm32"}, got)
+	assert.Equal(t, []string{"ohos", "android", "ohos-arm32", "wasm"}, got)
 }
 
 func TestNormalizeListRejectsEmptyTargetEntries(t *testing.T) {
@@ -102,6 +103,15 @@ func TestParseTuple(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "darwin-arm64", native.Host)
 	assert.Empty(t, native.Environment)
+
+	for _, tuple := range []string{"linux-x64-wasm", "win32-x64-wasm", "darwin-arm64-wasm"} {
+		id, err := ParseIdentity(tuple)
+		require.NoError(t, err)
+		assert.True(t, id.IsTargetVariant())
+		stdx, err := id.StdxPlatform()
+		require.NoError(t, err)
+		assert.Equal(t, "wasm32-wasi", stdx)
+	}
 }
 
 func TestParseTupleRejectsMalformedTargetSuffix(t *testing.T) {
@@ -123,6 +133,8 @@ func TestStdxPlatformForEnvironment(t *testing.T) {
 		{"ios", "ios-aarch64"},
 		{"ios-simulator", "ios-simulator-aarch64"},
 		{"ios-simulator-x64", "ios-simulator-x64"},
+		{"wasm", "wasm32-wasi"},
+		{"wasm32-wasi", "wasm32-wasi"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.environment, func(t *testing.T) {
@@ -140,6 +152,10 @@ func TestSplitVariantSuffixRequiresValidTuple(t *testing.T) {
 	version, tuple := SplitVariantSuffix("1.1.0-beta-linux-x64-ohos")
 	assert.Equal(t, "1.1.0-beta", version)
 	assert.Equal(t, "linux-x64-ohos", tuple)
+
+	version, tuple = SplitVariantSuffix("0.0.2-linux-x64-wasm")
+	assert.Equal(t, "0.0.2", version)
+	assert.Equal(t, "linux-x64-wasm", tuple)
 
 	version, tuple = SplitVariantSuffix("1.1.0-beta-linux-x64ohos")
 	assert.Equal(t, "1.1.0-beta-linux-x64ohos", version)

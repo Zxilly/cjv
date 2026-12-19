@@ -241,16 +241,6 @@ other = "cjv 是仓颉编程语言的 SDK 管理器。"
 [RootFlagJSON]
 other = "输出机器可读的 JSON（run、exec、init 和 completion 除外）"
 
-[RootNoToolchains]
-other = "未安装任何工具链。使用 'cjv install lts' 安装。"
-
-[RootActiveToolchain]
-other = "活跃工具链: {{.Name}}"
-
-[RootInstalledCount]
-one = "已安装工具链 ({{.Count}}):"
-other = "已安装工具链 ({{.Count}}):"
-
 # === 工具链链接 ===
 [ToolchainLinked]
 other = "工具链 '{{.Name}}' 已链接到 {{.Path}}"
@@ -258,6 +248,9 @@ other = "工具链 '{{.Name}}' 已链接到 {{.Path}}"
 # === 通道 ===
 [UnknownChannel]
 other = "未知通道: {{.Channel}}"
+
+[UnsupportedChannelVersion]
+other = "通道 '{{.Channel}}' 要求版本 >= {{.MinVersion}}，当前为 '{{.Version}}'"
 
 [UnsupportedForJSON]
 other = "命令 '{{.Command}}' 不支持 --json 输出"
@@ -304,9 +297,6 @@ other = "(自动)"
 # === 警告 ===
 [PathConfigWarning]
 other = "警告: 无法自动配置 PATH。你可能需要手动将 {{.BinDir}} 添加到 PATH 中。"
-
-[OldToolchainRemoveWarning]
-other = "警告: 无法删除旧版工具链目录 {{.Dir}}。你可能需要手动删除以释放磁盘空间。"
 
 # === 初始化 ===
 [InitWelcome]
@@ -460,9 +450,6 @@ other = "已将 component '{{.Component}}' 链接到 {{.Path}}（工具链 '{{.T
 [ComponentLinkShort]
 other = "将 component 链接到本地目录，而非通过下载安装"
 
-[ComponentLinkFlagForce]
-other = "替换已存在的 component 安装（无论是 link 还是下载）"
-
 [ComponentNotAvailableForChannel]
 other = "Component '{{.Component}}' 在 channel '{{.Channel}}' 上没有可下载的离线包。"
 
@@ -524,9 +511,6 @@ other = "目标工具链（默认为当前活跃工具链）"
 [ComponentFlagInstalled]
 other = "仅列出已安装的 component"
 
-[ComponentFlagQuiet]
-other = "以单列形式输出"
-
 [DocCmdShort]
 other = "打开当前工具链的文档"
 
@@ -541,9 +525,6 @@ other = "安装仓颉 SDK 工具链"
 
 [InstallFlagComponent]
 other = "需要附加安装的 component（可重复或逗号分隔）"
-
-[InstallFlagForce]
-other = "即使可选组件或目标不可用也继续更新"
 
 [InstallFlagTarget]
 other = "需要附加安装的交叉编译目标后缀（可重复或逗号分隔）"
@@ -622,7 +603,7 @@ other = "提示：使用 'cjv install <channel>-<version>' 安装"
 other = "提示：使用 'cjv install <channel>-<version>' 安装（交叉编译 build 请配合 --target）"
 
 [ListRemoteUnknownChannelFlag]
-other = "未知的 channel '{{.Value}}'，可选值：all、lts、sts、nightly"
+other = "未知的 channel '{{.Value}}'，可选值：all、lts、sts、nightly、cjcj"
 
 [ToolchainListRemoteShort]
 other = "列出远程可用的所有工具链版本"
@@ -630,7 +611,7 @@ other = "列出远程可用的所有工具链版本"
 [ToolchainListRemoteLong]
 other = """列出远程 SDK 清单中可用的仓颉工具链版本。
 
-默认列出当前主机目标三元组在所有通道（lts、sts、nightly）下的版本。可传入 --target <suffix> 查询交叉编译 build（与 `cjv install --target` 对应），或传入 --all-platforms 枚举清单中存在的所有目标三元组。"""
+默认列出当前主机目标三元组在所有通道（lts、sts、nightly、cjcj）下的版本。可传入 --target <suffix> 查询交叉编译 build（与 `cjv install --target` 对应），或传入 --all-platforms 枚举清单中存在的所有目标三元组。"""
 
 # === 命令描述 ===
 
@@ -684,9 +665,6 @@ other = "管理已安装的工具链"
 
 [ToolchainListShort]
 other = "列出已安装的工具链"
-
-[ToolchainLinkShort]
-other = "将自定义工具链链接到本地目录或归档，或从 URL 下载并安装"
 
 [ToolchainUninstallShort]
 other = "卸载工具链"
@@ -820,9 +798,6 @@ other = "stdx 归档未生成 dynamic/ 和 static/ 目录"
 [LinkStdxFailedAfterSDK]
 other = "SDK 工具链 '{{.Name}}' 已安装，但其随包 stdx 安装失败；可加 --force 重试，或单独安装 stdx"
 
-[RemoveToolchainFailed]
-other = "删除工具链失败"
-
 [NoOverrideSet]
 other = "未为 {{.Dir}} 设置覆盖"
 
@@ -912,7 +887,7 @@ other = "替换选定的 SDK 版本并恢复其组件"
 other = "允许使用包含所需组件的较旧 nightly 版本"
 
 [ListRemoteFlagChannel]
-other = "要列出的通道（all|lts|sts|nightly）"
+other = "要列出的通道（all|lts|sts|nightly|cjcj）"
 
 [ListRemoteFlagTarget]
 other = "交叉编译目标后缀（如 ohos）"
@@ -931,9 +906,6 @@ other = "输出已安装目标 SDK 环境的交叉编译目标后缀（如 ohos�
 
 [UpdateFlagDryRun]
 other = "显示兼容的更新计划，不修改已安装的文件"
-
-[UpdateFlagForce]
-other = "即使可选组件或目标不可用也执行更新"
 
 [UpdateFlagAllowDowngrade]
 other = "允许使用兼容的较旧 nightly 版本"

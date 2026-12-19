@@ -101,3 +101,25 @@ func loadLocaleKeys(t *testing.T, path string) map[string]struct{} {
 	}
 	return keys
 }
+
+func TestTP_PluralForms(t *testing.T) {
+	Init("en")
+	assert.NotEqual(t, "InstalledToolchains", TP("InstalledToolchains", nil, 1))
+	assert.NotEqual(t, "InstalledToolchains", TP("InstalledToolchains", nil, 5))
+	assert.NotEqual(t, "InstalledToolchains", TP("InstalledToolchains", nil, 0))
+	assert.Equal(t, "NonExistentPluralMsg", TP("NonExistentPluralMsg", nil, 2))
+
+	Init("zh-CN")
+	assert.NotEqual(t, "InstalledToolchains", TP("InstalledToolchains", nil, 3))
+}
+
+func TestDetectLanguageAndAutoInit(t *testing.T) {
+	t.Setenv("CJV_LANG", "ja")
+	assert.Equal(t, "ja", detectLanguage())
+
+	t.Setenv("CJV_LANG", "")
+	assert.NotEmpty(t, detectLanguage())
+
+	Init("")
+	assert.Contains(t, T("ToolchainInstalled", MsgData{"Name": "test"}), "test")
+}

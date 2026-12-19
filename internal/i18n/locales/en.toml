@@ -241,16 +241,6 @@ other = "cjv is an SDK manager for the Cangjie programming language."
 [RootFlagJSON]
 other = "output machine-readable JSON (except run, exec, init, and completion)"
 
-[RootNoToolchains]
-other = "No toolchains installed. Use 'cjv install lts' to install one."
-
-[RootActiveToolchain]
-other = "Active toolchain: {{.Name}}"
-
-[RootInstalledCount]
-one = "Installed toolchains ({{.Count}}):"
-other = "Installed toolchains ({{.Count}}):"
-
 # === Toolchain link ===
 [ToolchainLinked]
 other = "Toolchain '{{.Name}}' linked to {{.Path}}"
@@ -258,6 +248,9 @@ other = "Toolchain '{{.Name}}' linked to {{.Path}}"
 # === Channel ===
 [UnknownChannel]
 other = "Unknown channel: {{.Channel}}"
+
+[UnsupportedChannelVersion]
+other = "Channel '{{.Channel}}' requires version >= {{.MinVersion}}, got '{{.Version}}'"
 
 [UnsupportedForJSON]
 other = "Command '{{.Command}}' does not support --json output"
@@ -304,9 +297,6 @@ other = "(auto)"
 # === Warnings ===
 [PathConfigWarning]
 other = "Warning: Could not automatically configure PATH. You may need to add {{.BinDir}} to your PATH manually."
-
-[OldToolchainRemoveWarning]
-other = "Warning: Could not remove old toolchain directory {{.Dir}}. You may want to remove it manually to free disk space."
 
 # === Init ===
 [InitWelcome]
@@ -460,9 +450,6 @@ other = "Component '{{.Component}}' linked to {{.Path}} for toolchain '{{.Toolch
 [ComponentLinkShort]
 other = "Link a component to a local directory instead of downloading"
 
-[ComponentLinkFlagForce]
-other = "Replace any existing component install (linked or downloaded)"
-
 [ComponentNotAvailableForChannel]
 other = "Component '{{.Component}}' is not available offline on channel '{{.Channel}}'."
 
@@ -524,9 +511,6 @@ other = "Toolchain to operate on (defaults to active toolchain)"
 [ComponentFlagInstalled]
 other = "List only installed components"
 
-[ComponentFlagQuiet]
-other = "Force the output to be a single column"
-
 [DocCmdShort]
 other = "Open the documentation for the current toolchain"
 
@@ -541,9 +525,6 @@ other = "Install a Cangjie SDK toolchain"
 
 [InstallFlagComponent]
 other = "Component to install (repeatable, comma-separated)"
-
-[InstallFlagForce]
-other = "Update even when optional components or targets are unavailable"
 
 [InstallFlagTarget]
 other = "Cross-compilation target suffix to install (repeatable, comma-separated)"
@@ -622,7 +603,7 @@ other = "Tip: install with 'cjv install <channel>-<version>'"
 other = "Tip: install with 'cjv install <channel>-<version>' (use --target for cross-compile builds)"
 
 [ListRemoteUnknownChannelFlag]
-other = "Unknown channel '{{.Value}}'; expected one of: all, lts, sts, nightly"
+other = "Unknown channel '{{.Value}}'; expected one of: all, lts, sts, nightly, cjcj"
 
 [ToolchainListRemoteShort]
 other = "List all toolchain versions available remotely"
@@ -630,7 +611,7 @@ other = "List all toolchain versions available remotely"
 [ToolchainListRemoteLong]
 other = """List Cangjie toolchain versions available from the remote SDK manifest.
 
-By default lists versions for the current host target tuple across all channels (lts, sts, nightly). Pass --target <suffix> to query a cross-compile build (matching `cjv install --target`), or --all-platforms to enumerate every target tuple present in the manifest."""
+By default lists versions for the current host target tuple across all channels (lts, sts, nightly, cjcj). Pass --target <suffix> to query a cross-compile build (matching `cjv install --target`), or --all-platforms to enumerate every target tuple present in the manifest."""
 
 # === Command descriptions ===
 
@@ -684,9 +665,6 @@ other = "Manage installed toolchains"
 
 [ToolchainListShort]
 other = "List installed toolchains"
-
-[ToolchainLinkShort]
-other = "Link a custom toolchain from a local directory or archive, or download and install one from a URL"
 
 [ToolchainUninstallShort]
 other = "Uninstall a toolchain"
@@ -820,9 +798,6 @@ other = "stdx archive did not produce dynamic/ and static/ directories"
 [LinkStdxFailedAfterSDK]
 other = "SDK toolchain '{{.Name}}' was installed, but its bundled stdx failed; rerun with --force to retry, or install stdx separately"
 
-[RemoveToolchainFailed]
-other = "failed to remove toolchain"
-
 [NoOverrideSet]
 other = "no override set for {{.Dir}}"
 
@@ -912,7 +887,7 @@ other = "Replace the selected SDK release and restore its components"
 other = "Allow an older nightly that supplies the requested components"
 
 [ListRemoteFlagChannel]
-other = "Channel to list (all|lts|sts|nightly)"
+other = "Channel to list (all|lts|sts|nightly|cjcj)"
 
 [ListRemoteFlagTarget]
 other = "Cross-compilation target suffix (e.g. ohos)"
@@ -931,9 +906,6 @@ other = "cross-compilation target suffix (e.g. ohos) to emit the environment for
 
 [UpdateFlagDryRun]
 other = "Show the compatible update plan without changing installed files"
-
-[UpdateFlagForce]
-other = "Update even when optional components or targets are unavailable"
 
 [UpdateFlagAllowDowngrade]
 other = "Allow an older compatible nightly"

@@ -4,7 +4,12 @@
 package cjverr
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"net"
+	"net/url"
 	"strconv"
 
 	"github.com/Zxilly/cjv/internal/i18n"
@@ -32,6 +37,7 @@ const (
 	ErrorCodeUnsupportedPlatform             ErrorCode = "UNSUPPORTED_PLATFORM"
 	ErrorCodeRecursionLimitExceeded          ErrorCode = "RECURSION_LIMIT_EXCEEDED"
 	ErrorCodeUnknownChannel                  ErrorCode = "UNKNOWN_CHANNEL"
+	ErrorCodeUnsupportedChannelVersion       ErrorCode = "UNSUPPORTED_CHANNEL_VERSION"
 	ErrorCodeUnsupportedForJSON              ErrorCode = "UNSUPPORTED_FOR_JSON"
 	ErrorCodeUnknownComponent                ErrorCode = "UNKNOWN_COMPONENT"
 	ErrorCodeComponentNotInstalled           ErrorCode = "COMPONENT_NOT_INSTALLED"
@@ -202,6 +208,32 @@ func (e *UnknownChannelError) Error() string {
 }
 func (e *UnknownChannelError) Code() ErrorCode         { return ErrorCodeUnknownChannel }
 func (e *UnknownChannelError) Details() map[string]any { return map[string]any{"channel": e.Channel} }
+
+// UnsupportedChannelVersionError indicates a version falls below the minimum
+// supported release for its channel (e.g. cjcj < 0.0.2).
+type UnsupportedChannelVersionError struct {
+	Channel    string
+	Version    string
+	MinVersion string
+}
+
+func (e *UnsupportedChannelVersionError) Error() string {
+	return i18n.T("UnsupportedChannelVersion", i18n.MsgData{
+		"Channel":    e.Channel,
+		"Version":    e.Version,
+		"MinVersion": e.MinVersion,
+	})
+}
+func (e *UnsupportedChannelVersionError) Code() ErrorCode {
+	return ErrorCodeUnsupportedChannelVersion
+}
+func (e *UnsupportedChannelVersionError) Details() map[string]any {
+	return map[string]any{
+		"channel":     e.Channel,
+		"version":     e.Version,
+		"min_version": e.MinVersion,
+	}
+}
 
 // ExitCodeError carries a process exit code so callers can propagate it
 // without calling os.Exit directly (which would skip deferred cleanup).
@@ -419,4 +451,118 @@ func (e *DocsTopicNotFoundError) Details() map[string]any {
 		"topic":             e.Topic,
 		"missing_component": e.MissingComponent,
 	}
+}
+
+// UpdateFinalizationError retains the installed version when refreshing its
+// proxy links fails after a self-update attempt. The executable is not rolled back.
+type UpdateFinalizationError struct {
+	Summary string
+	Version string
+	Updated bool
+	Status  string
+	Phase   string
+	Err     error
+}
+
+func (e *UpdateFinalizationError) Error() string {
+	errText := ""
+	if e.Err != nil {
+		errText = e.Err.Error()
+	}
+	msg := i18n.T("SelfUpdateProxyRefreshFailed", i18n.MsgData{"Err": errText})
+	if e.Summary != "" {
+		return e.Summary + "\n" + msg
+	}
+	return msg
+}
+func (e *UpdateFinalizationError) Unwrap() error { return e.Err }
+func (e *UpdateFinalizationError) Code() ErrorCode {
+	return ErrorCodeSelfUpdateFinalizationFailed
+}
+func (e *UpdateFinalizationError) Details() map[string]any {
+	phase := e.Phase
+	if phase == "" {
+		phase = "proxy-refresh"
+	}
+	return map[string]any{
+		"version": e.Version,
+		"updated": e.Updated,
+		"status":  e.Status,
+		"phase":   phase,
+	}
+}
+
+// ErrorInfo is shared by the CLI envelope and nested automatic-install causes.
+type ErrorInfo struct {
+	Code    ErrorCode      `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details"`
+}
+
+// Describe preserves a coded error's identity, including when wrapped, and
+// assigns stable codes to cancellation and transport failures.
+func Describe(err error) ErrorInfo {
+	if coded, ok := errors.AsType[Coded](err); ok {
+		return ErrorInfo{Code: coded.Code(), Message: err.Error(), Details: coded.Details()}
+	}
+	code := ErrorCodeUnknown
+	switch {
+	case errors.Is(err, context.Canceled):
+		code = ErrorCodeCanceled
+	case errors.Is(err, context.DeadlineExceeded):
+		code = ErrorCodeDeadlineExceeded
+	default:
+		if _, ok := errors.AsType[net.Error](err); ok {
+			code = ErrorCodeNetwork
+		}
+	}
+	return ErrorInfo{Code: code, Message: err.Error(), Details: map[string]any{}}
+}
+
+func messageWithCause(message string, cause error) string {
+	if cause != nil {
+		return message + ": " + cause.Error()
+	}
+	return message
+}
+
+func detailsWithCause(details map[string]any, cause error) map[string]any {
+	if cause != nil {
+		details["cause"] = Describe(cause)
+	}
+	return details
+}
+
+// OfflineCacheMissError distinguishes missing reusable data from an SDK that
+// simply has not been installed. It retains the filesystem missing sentinel.
+type OfflineCacheMissError struct {
+	Kind string
+	URL  string
+}
+
+func (e *OfflineCacheMissError) Error() string {
+	return fmt.Sprintf("offline mode: %s for %s is not cached: %v", e.Kind, redactedURL(e.URL), fs.ErrNotExist)
+}
+func (e *OfflineCacheMissError) Unwrap() error   { return fs.ErrNotExist }
+func (e *OfflineCacheMissError) Code() ErrorCode { return ErrorCodeOfflineCacheMiss }
+func (e *OfflineCacheMissError) Details() map[string]any {
+	return map[string]any{"kind": e.Kind, "url": redactedURL(e.URL)}
+}
+
+type NetworkDisabledError struct{ URL string }
+
+func (e *NetworkDisabledError) Error() string {
+	return fmt.Sprintf("offline mode: network access to %s is disabled", redactedURL(e.URL))
+}
+func (e *NetworkDisabledError) Code() ErrorCode { return ErrorCodeNetworkDisabled }
+func (e *NetworkDisabledError) Details() map[string]any {
+	return map[string]any{"url": redactedURL(e.URL)}
+}
+
+func redactedURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	return parsed.Redacted()
 }
