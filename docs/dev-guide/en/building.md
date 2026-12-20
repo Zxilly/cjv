@@ -52,7 +52,7 @@ After running `go generate ./...`, review the generated frontend platform list i
 
 ## OpenHarmony
 
-Building `cjv` for OpenHarmony (`GOOS=openharmony`) uses the Linux/amd64 toolchain from [Go-HMOS `go1.27.2-hmos.5`](https://github.com/ZxillyFork/go-hmos-build/releases/tag/go1.27.2-hmos.5) with `CGO_ENABLED=0`. Keep `GOTOOLCHAIN=local` for this build so the preferred-toolchain directive does not switch the custom Go-HMOS toolchain to standard Go.
+Building `cjv` for OpenHarmony (`GOOS=openharmony`) uses the Linux/amd64 toolchain from [Go-HMOS `go1.27.5-hmos.2`](https://github.com/ZxillyFork/go-hmos-build/releases/tag/go1.27.5-hmos.2) with `CGO_ENABLED=0`. Keep `GOTOOLCHAIN=local` for this build so the preferred-toolchain directive does not switch the custom Go-HMOS toolchain to standard Go.
 
 From the repository root on a Linux x86_64 host, set the tool paths, build the host code-signing helper with your host Go toolchain, and then compile and sign the OpenHarmony executable:
 

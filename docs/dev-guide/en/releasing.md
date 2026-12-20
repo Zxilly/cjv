@@ -30,7 +30,7 @@ Whenever you change archive naming rules or supported platforms, update `.gorele
 
 ## OpenHarmony builds and signing
 
-During release builds, `.github/actions/setup-hmos` installs the [Go-HMOS `go1.27.2-hmos.5`](building.md#openharmony) toolchain (`HMOS_GO`) and builds the host code-signing tool (`HMOS_SIGN`). GoReleaser compiles `openharmony_arm64` and `openharmony_amd64` with `HMOS_GO` and invokes `HMOS_SIGN` on each binary before packaging the archives and generating `checksums.txt`. The signed OpenHarmony archives are included in both GitCode synchronization and Pages `/dl/` extraction.
+During release builds, `.github/actions/setup-hmos` installs the [Go-HMOS `go1.27.5-hmos.2`](building.md#openharmony) toolchain (`HMOS_GO`) and builds the host code-signing tool (`HMOS_SIGN`). GoReleaser compiles `openharmony_arm64` and `openharmony_amd64` with `HMOS_GO` and invokes `HMOS_SIGN` on each binary before packaging the archives and generating `checksums.txt`. The signed OpenHarmony archives are included in both GitCode synchronization and Pages `/dl/` extraction.
 
 Before running a local GoReleaser snapshot, set `HMOS_GO` and `HMOS_SIGN` and build the host signer as described in [Build from source](building.md#openharmony).
 

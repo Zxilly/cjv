@@ -30,7 +30,7 @@
 
 ## OpenHarmony 构建与签名
 
-发布构建时，`.github/actions/setup-hmos` 会安装 [`go1.27.2-hmos.5`](building.md#openharmony) 工具链（`HMOS_GO`）并构建主机签名工具（`HMOS_SIGN`）。GoReleaser 使用 `HMOS_GO` 构建 `openharmony_arm64` 和 `openharmony_amd64`，并在打包归档前调用 `HMOS_SIGN` 完成签名。生成的鸿蒙归档一并参与 GitCode 同步和 Pages 提取。
+发布构建时，`.github/actions/setup-hmos` 会安装 [`go1.27.5-hmos.2`](building.md#openharmony) 工具链（`HMOS_GO`）并构建主机签名工具（`HMOS_SIGN`）。GoReleaser 使用 `HMOS_GO` 构建 `openharmony_arm64` 和 `openharmony_amd64`，并在打包归档前调用 `HMOS_SIGN` 完成签名。生成的鸿蒙归档一并参与 GitCode 同步和 Pages 提取。
 
 在本地运行 GoReleaser 快照预演前，请先按[从源码构建](building.md#openharmony)设置 `HMOS_GO`、`HMOS_SIGN` 并编译好主机签名工具。
 

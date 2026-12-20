@@ -52,7 +52,7 @@ go generate ./...
 
 ## OpenHarmony
 
-编译 OpenHarmony 目标程序（`GOOS=openharmony`）需使用 [Go-HMOS `go1.27.2-hmos.5`](https://github.com/ZxillyFork/go-hmos-build/releases/tag/go1.27.2-hmos.5) 提供的 Linux/amd64 工具链，并设置 `CGO_ENABLED=0`。此构建保持 `GOTOOLCHAIN=local`，避免首选工具链指令将定制的 Go-HMOS 切换为标准 Go。
+编译 OpenHarmony 目标程序（`GOOS=openharmony`）需使用 [Go-HMOS `go1.27.5-hmos.2`](https://github.com/ZxillyFork/go-hmos-build/releases/tag/go1.27.5-hmos.2) 提供的 Linux/amd64 工具链，并设置 `CGO_ENABLED=0`。此构建保持 `GOTOOLCHAIN=local`，避免首选工具链指令将定制的 Go-HMOS 切换为标准 Go。
 
 在仓库根目录设置工具路径，先用主机 Go 构建代码签名工具，再交叉编译并签名鸿蒙可执行文件：
 
