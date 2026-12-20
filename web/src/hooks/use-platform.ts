@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
   computeBrowserPlatformResult, computePlatformResult, detectBrowserPlatformResult,
-  type BrowserPlatformInput, type PlatformResult,
+  localizePlatformResult, type BrowserPlatformInput, type PlatformResult,
 } from '@/lib/platform-detection'
+import { DEFAULT_SITE_BASE, siteBaseForHostname } from '@/lib/platform-catalog'
 
 // Pre-rendering cannot identify a visitor. Keep that state distinct from a
 // completed detection that really found an unknown platform.
@@ -24,10 +25,26 @@ function samePlatformResult(a: PlatformDetectionResult, b: PlatformResult): bool
   )
 }
 
+function currentSiteBase(): string {
+  return typeof window === 'undefined' ? DEFAULT_SITE_BASE : siteBaseForHostname(window.location.hostname)
+}
+
+function initialSiteBase(): string {
+  // Static prerendered HTML was generated for the canonical .com host. Keep the
+  // first client render identical, then localize commands in the hydration effect.
+  if (typeof document !== 'undefined' && document.documentElement.dataset.prerendered === 'true') {
+    return DEFAULT_SITE_BASE
+  }
+  return currentSiteBase()
+}
+
 export function usePlatform(input?: BrowserPlatformInput) {
-  const [platform, setPlatform] = useState<PlatformDetectionResult>(() => !input && (
-    typeof document === 'undefined' || document.documentElement.dataset.prerendered === 'true'
-  ) ? DETECTING_PLATFORM : computeBrowserPlatformResult(input))
+  const [platform, setPlatform] = useState<PlatformDetectionResult>(() => {
+    if (!input && (typeof document === 'undefined' || document.documentElement.dataset.prerendered === 'true')) {
+      return DETECTING_PLATFORM
+    }
+    return localizePlatformResult(computeBrowserPlatformResult(input), initialSiteBase())
+  })
 
   // Depend on the primitive fields rather than the input object's identity, so
   // a caller passing a fresh object literal each render does not re-trigger the
@@ -38,11 +55,12 @@ export function usePlatform(input?: BrowserPlatformInput) {
     let active = true
     // Show the synchronous UA result without waiting for Client Hints, which
     // may be slow or never settle. High-entropy hints can refine it afterwards.
-    const initial = computeBrowserPlatformResult(input)
+    const initial = localizePlatformResult(computeBrowserPlatformResult(input), currentSiteBase())
     setPlatform(prev => (samePlatformResult(prev, initial) ? prev : initial))
     detectBrowserPlatformResult(input).then(next => {
       if (!active) return
-      setPlatform(prev => (samePlatformResult(prev, next) ? prev : next))
+      const localized = localizePlatformResult(next, currentSiteBase())
+      setPlatform(prev => (samePlatformResult(prev, localized) ? prev : localized))
     })
     return () => {
       active = false

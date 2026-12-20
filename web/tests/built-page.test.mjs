@@ -340,7 +340,7 @@ test('regional .dev HTML hydrates without errors and keeps domain-specific insta
     const pathname = new URL(route.request().url()).pathname
     const response = await route.fetch({ url: origin + pathname })
     if (pathname === '/' || pathname === '/en/') {
-      const injected = homeResponse(await response.text(), 'CN', 'GET', 'cjv.zxilly.dev')
+      const injected = homeResponse(await response.text(), 'CN', 'GET')
       await route.fulfill({ response, body: await injected.text() })
     } else await route.fulfill({ response })
   })

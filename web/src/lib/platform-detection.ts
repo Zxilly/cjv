@@ -2,6 +2,7 @@ import { parseCPU, parseOS } from 'ua-parser-modern'
 import {
   findInstallation, MAC_COMMAND, HARMONY_COMMAND, METHODS, SOURCE_METHOD, otherMethodsFor,
   MANUAL_DOWNLOAD, MAC_DOWNLOAD, HARMONY_DOWNLOAD,
+  DEFAULT_SITE_BASE,
   type BinaryInfo, type CommandInfo, type InstallMethod,
   type DetectedDownload, type ArchitectureDownload, type ManualDownload,
 } from './platform-catalog'
@@ -50,6 +51,24 @@ export type PlatformResult = CommonResult & (
   | { state: 'ready'; info: ReadyInfo; download: DetectedDownload | ArchitectureDownload }
   | { state: 'unsupported' | 'unknown'; info: BasicInfo; download: ManualDownload }
 )
+
+function localizeCommandInfo<T extends { command: string; mirrorCommand?: string }>(value: T, base: string): T {
+  return {
+    ...value,
+    command: value.command.replaceAll(DEFAULT_SITE_BASE, base),
+    mirrorCommand: value.mirrorCommand?.replaceAll(DEFAULT_SITE_BASE, base),
+  }
+}
+
+export function localizePlatformResult(result: PlatformResult, base: string): PlatformResult {
+  return {
+    ...result,
+    methods: result.methods.map(method => localizeCommandInfo(method, base)),
+    otherMethods: result.otherMethods.map(method => localizeCommandInfo(method, base)),
+    sourceMethod: localizeCommandInfo(result.sourceMethod, base),
+    ...(result.state === 'ready' ? { info: localizeCommandInfo(result.info, base) } : {}),
+  }
+}
 
 interface UserAgentDataLike {
   architecture?: string

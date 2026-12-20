@@ -2,9 +2,15 @@ import { msg } from '@lingui/core/macro'
 import type { MessageDescriptor } from '@lingui/core'
 import { SUPPORTED_PLATFORMS, type SupportedPlatform } from '../generated/platforms'
 
-const BASE = typeof window !== 'undefined' && window.location.hostname === 'cjv.zxilly.dev'
-  ? 'https://cjv.zxilly.dev'
-  : 'https://cjv.zxilly.com'
+export const DEFAULT_SITE_BASE = 'https://cjv.zxilly.com'
+
+export function siteBaseForHostname(hostname?: string): string {
+  return hostname === 'cjv.zxilly.dev' ? 'https://cjv.zxilly.dev' : DEFAULT_SITE_BASE
+}
+
+// The catalog is also used during static prerendering, where there is no browser
+// hostname. Runtime hydration localizes these command strings for the current page.
+const BASE = DEFAULT_SITE_BASE
 const REPO = 'https://github.com/Zxilly/cjv'
 const GITCODE = 'https://gitcode.com/Zxilly/cjv'
 const DL_BASE = '/dl'

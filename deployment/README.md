@@ -14,7 +14,7 @@ When a visitor requests `/` or `/index.html`, both edge providers inspect the tw
 - If the visitor's country code is `CN`, the edge function rewrites the homepage HTML to set `data-default-mirror="true"`.
 - For all other countries—or when geolocation metadata is unavailable—the edge function sets `data-default-mirror="false"`.
 
-When the React application in `web/` mounts for the first time, it reads `data-default-mirror` from the document to initialize the GitCode mirror switch. Visitors can change the switch manually. Region selection uses CDN metadata and does not request browser geolocation permission.
+When the React application in `web/` mounts for the first time, it reads `data-default-mirror` from the document to initialize the GitCode mirror switch. The frontend also reads `window.location.hostname` when constructing installer commands, so the command shown on `.dev` points to `.dev/install.sh` and the command shown on `.com` points to `.com/install.sh`. Visitors can change the mirror switch manually. Region selection uses CDN metadata and does not request browser geolocation permission.
 
 Because the homepage HTML varies by visitor location, personalized responses carry `Cache-Control: private, no-store`. All other routes—including hashed frontend assets, `/dl/` standalone installers, `/book/` documentation pages, `install.sh`, `install.ps1`, and `404.html`—continue to use their standard static routes and cache policies.
 
