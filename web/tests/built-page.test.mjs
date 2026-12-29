@@ -98,6 +98,46 @@ async function openPage(options = {}) {
   return page
 }
 
+async function browserPlatform(page) {
+  const exposed = await page.evaluate(async () => {
+    const info = { userAgent: navigator.userAgent, platform: navigator.platform, hints: null, hintsError: null }
+    try {
+      info.hints = await navigator.userAgentData?.getHighEntropyValues(['architecture', 'bitness', 'platform']) ?? null
+    } catch (error) {
+      info.hintsError = String(error)
+    }
+    return info
+  })
+  // Assert the OS advertised by the real browser. Playwright WebKit on Windows
+  // uses a Macintosh UA even when navigator.platform says Win32; its host OS
+  // is not a reliable expectation for the page's detected download options.
+  const expectedOS = /\bWindows\b/.test(exposed.userAgent) ? 'Windows'
+    : /\bMacintosh\b/.test(exposed.userAgent) ? 'macOS'
+      : /\bLinux\b/.test(exposed.userAgent) ? 'Linux' : undefined
+  assert.ok(expectedOS, `unsupported browser user agent: ${exposed.userAgent}`)
+  const hintArch = exposed.hints?.architecture?.toLowerCase()
+  let expectedArch = { arm64: 'arm64', aarch64: 'arm64', amd64: 'amd64', x86_64: 'amd64' }[hintArch]
+  if (exposed.hints?.bitness === '64') expectedArch ??= { arm: 'arm64', x86: 'amd64' }[hintArch]
+  // MacIntel and the Intel Macintosh UA are compatibility values, not proof
+  // of an Intel CPU. Other desktop browsers expose explicit 64-bit UA tokens.
+  if (!expectedArch && expectedOS !== 'macOS' && exposed.hints?.bitness !== '32') {
+    expectedArch = /\b(?:arm64|aarch64)\b/i.test(exposed.userAgent) ? 'arm64'
+      : /\b(?:x86_64|amd64|x64|Win64)\b/i.test(exposed.userAgent) ? 'amd64' : undefined
+  }
+  const windowsARM = expectedOS === 'Windows' && expectedArch === 'arm64'
+  return { exposed, expectedOS, expectedArch, windowsARM }
+}
+
+// Windows ARM64 Chromium advertises x64 until Client Hints arrive. Wait for
+// the final unsupported-platform UI before opening its collapsed methods.
+async function showInstallMethods(page) {
+  const { windowsARM } = await browserPlatform(page)
+  if (windowsARM) {
+    await page.getByRole('button', { name: /^(Show install methods for other platforms|查看其他平台的安装方式)$/ }).click()
+  }
+  await page.getByRole('tablist').waitFor()
+}
+
 test('slow hydration shows only an installation placeholder and mounts regional commands without flashing defaults', async () => {
   for (const [pathname, width, reducedMotion] of [['/en/', 1280, 'no-preference'], ['/', 360, 'no-preference'], ['/en/', 1280, 'reduce']]) {
     const page = await openPage({ reducedMotion, viewport: { width, height: 900 } })
@@ -126,11 +166,19 @@ test('slow hydration shows only an installation placeholder and mounts regional 
         window.installFrames = []
         function sample() {
           const card = document.querySelector('.install-card')
+          const content = card.querySelector('.install-transition:not(.install-pending)')
+          // Busy runners can paint only the endpoints of the fade. Check the
+          // actual opacity keyframes too, excluding the outgoing placeholder.
+          const fading = content?.getAnimations().some(({ effect }) => {
+            const keys = effect.getKeyframes()
+            return effect.getComputedTiming().activeDuration > 0
+              && Number(keys[0]?.opacity) === 0 && Number(keys.at(-1)?.opacity) === 1
+          })
           window.installFrames.push({
+            fading,
             text: card.innerText,
             headerOpacity: getComputedStyle(document.querySelector('#app > div')).opacity,
-            contentOpacity: card.querySelector('.install-transition:not(.install-pending)')
-              ? Number(getComputedStyle(card.querySelector('.install-transition:not(.install-pending)')).opacity) : null,
+            contentOpacity: content ? Number(getComputedStyle(content).opacity) : null,
           })
           window.installFrame = requestAnimationFrame(sample)
         }
@@ -139,6 +187,8 @@ test('slow hydration shows only an installation placeholder and mounts regional 
       releaseScripts()
       await page.waitForFunction(() => !document.querySelector('.install-card').hasAttribute('data-detecting'))
       await page.waitForLoadState('networkidle')
+      await showInstallMethods(page)
+      await page.waitForFunction(() => window.installFrames.at(-1)?.contentOpacity === 1)
       const { frames, sameHeader } = await page.evaluate(() => {
         cancelAnimationFrame(window.installFrame)
         return { frames: window.installFrames, sameHeader: window.initialHeader === document.querySelector('header') }
@@ -146,7 +196,7 @@ test('slow hydration shows only an installation placeholder and mounts regional 
       assert.ok(sameHeader, 'hydration must preserve the pre-rendered page')
       assert.ok(frames.length > 1)
       assert.ok(frames.every(frame => frame.headerOpacity === '1'), 'initial hydration must not fade the page')
-      const hasAnimation = frames.some(frame => frame.contentOpacity > 0 && frame.contentOpacity < 1)
+      const hasAnimation = frames.some(frame => frame.fading || (frame.contentOpacity > 0 && frame.contentOpacity < 1))
       assert.equal(hasAnimation, reducedMotion !== 'reduce', 'the entrance easing must respect reduced motion')
       assert.equal(frames.at(-1).contentOpacity, 1, 'the entrance animation must settle')
       assert.ok(frames.every(frame => !/Could not detect|无法识别|GitHub ·/.test(frame.text)), 'no unknown-platform or default-source flash')
@@ -181,33 +231,8 @@ test('built homepage detects the real browser and offers its installation path',
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   try {
     await page.goto(origin + '/en/', { waitUntil: 'networkidle' })
-    const exposed = await page.evaluate(async () => {
-      const info = { userAgent: navigator.userAgent, platform: navigator.platform, hints: null, hintsError: null }
-      try {
-        info.hints = await navigator.userAgentData?.getHighEntropyValues(['architecture', 'bitness', 'platform']) ?? null
-      } catch (error) {
-        info.hintsError = String(error)
-      }
-      return info
-    })
+    const { exposed, expectedOS, expectedArch, windowsARM } = await browserPlatform(page)
     t.diagnostic(JSON.stringify({ host: `${process.platform}/${process.arch}`, ...exposed }))
-    // Assert the OS advertised by the real browser. Playwright WebKit on Windows
-    // uses a Macintosh UA even when navigator.platform says Win32; its host OS
-    // is not a reliable expectation for the page's detected download options.
-    const expectedOS = /\bWindows\b/.test(exposed.userAgent) ? 'Windows'
-      : /\bMacintosh\b/.test(exposed.userAgent) ? 'macOS'
-        : /\bLinux\b/.test(exposed.userAgent) ? 'Linux' : undefined
-    assert.ok(expectedOS, `unsupported browser user agent: ${exposed.userAgent}`)
-    const hintArch = exposed.hints?.architecture?.toLowerCase()
-    let expectedArch = { arm64: 'arm64', aarch64: 'arm64', amd64: 'amd64', x86_64: 'amd64' }[hintArch]
-    if (exposed.hints?.bitness === '64') expectedArch ??= { arm: 'arm64', x86: 'amd64' }[hintArch]
-    // MacIntel and the Intel Macintosh UA are compatibility values, not proof
-    // of an Intel CPU. Other desktop browsers expose explicit 64-bit UA tokens.
-    if (!expectedArch && expectedOS !== 'macOS' && exposed.hints?.bitness !== '32') {
-      expectedArch = /\b(?:arm64|aarch64)\b/i.test(exposed.userAgent) ? 'arm64'
-        : /\b(?:x86_64|amd64|x64|Win64)\b/i.test(exposed.userAgent) ? 'amd64' : undefined
-    }
-    const windowsARM = expectedOS === 'Windows' && expectedArch === 'arm64'
     const expectedLabel = expectedArch ? `${expectedOS} ${expectedArch === 'arm64' ? 'ARM64' : 'x86_64'}` : 'macOS'
     if (windowsARM) {
       await page.getByText('cjv does not support the Windows arm64 platform yet.', { exact: true }).waitFor()
@@ -269,8 +294,7 @@ test('normal animations settle after tab, mirror, and language changes', async (
   page.on('pageerror', error => errors.push(error.message))
   try {
     await page.goto(origin + '/en/', { waitUntil: 'networkidle' })
-    const otherPlatforms = page.getByRole('button', { name: 'Show install methods for other platforms', exact: true })
-    if (await otherPlatforms.count()) await otherPlatforms.click()
+    await showInstallMethods(page)
     for (const [name, panel] of [['Download', 'download'], ['Source', 'source'], ['Command', 'command']]) {
       await page.getByRole('tab', { name, exact: true }).click()
       await page.waitForFunction(expected => {
@@ -348,6 +372,7 @@ test('regional .dev HTML hydrates without errors and keeps domain-specific insta
     // Saved and browser languages must not override the explicit page URL.
     await page.addInitScript(() => localStorage.setItem('cjv-lang', 'zh'))
     await page.goto('https://cjv.zxilly.dev/en/', { waitUntil: 'networkidle' })
+    await showInstallMethods(page)
     await page.getByText('GitCode · mirror', { exact: true }).waitFor()
     assert.equal(await page.locator('html').getAttribute('lang'), 'en')
     assert.ok((await page.locator('code').allTextContents()).some(value => value.includes('https://cjv.zxilly.dev/install.')))
@@ -375,6 +400,7 @@ test('explicit index.html URLs hydrate their matching route and retain canonical
       await page.goto(origin + pathname, { waitUntil: 'networkidle' })
       assert.equal(await page.locator('html').getAttribute('lang'), language)
       assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://cjv.zxilly.com' + canonical)
+      await showInstallMethods(page)
       await page.getByRole('switch').click()
       assert.equal(await page.getByRole('switch').getAttribute('aria-checked'), 'true')
     }
